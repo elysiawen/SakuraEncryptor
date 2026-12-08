@@ -30,6 +30,7 @@ from ske_cli.crypto import (
     encrypt_name,
 )
 from ske_cli.i18n import get_language, set_language, t
+from ske_cli.streamability import inspect_video, is_video_file
 
 SKE_EXT = ".ske"
 
@@ -232,6 +233,41 @@ class SkeGui(TkinterDnD.Tk):
         self._bind_text(ttk.Label(row_opt, style="CardDim.TLabel", font=("Segoe UI", 8)),
                         "gui.include_root_hint").pack(side="left", padx=(12, 0))
 
+        # Skip the pre-encryption streamability probe. A checkbox rather than
+        # only a button in the warning dialog, because someone encrypting for
+        # local storage wants it off from the start, not after being warned once.
+        row_skip = ttk.Frame(card, style="Card.TFrame")
+        row_skip.pack(fill="x", pady=(6, 0))
+        self.skip_check_var = tk.BooleanVar(value=False)
+        self._bind_text(
+            ttk.Checkbutton(row_skip, variable=self.skip_check_var, style="Card.TCheckbutton"),
+            "gui.skip_stream_check",
+        ).pack(side="left")
+        self._bind_text(
+            ttk.Label(row_skip, style="CardDim.TLabel", font=("Segoe UI", 8)),
+            "gui.skip_stream_check_hint",
+        ).pack(side="left", padx=(12, 0))
+
+        # Cover row: an image to use instead of the sampled preview frame.
+        row_cover = ttk.Frame(card, style="Card.TFrame")
+        row_cover.pack(fill="x", pady=(10, 0))
+        self._bind_text(ttk.Label(row_cover, style="CardDim.TLabel", width=10),
+                        "gui.cover").pack(side="left")
+        self.cover_var = tk.StringVar()
+        cover_entry = ttk.Entry(row_cover, textvariable=self.cover_var)
+        cover_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        cover_entry.drop_target_register(DND_FILES)
+        cover_entry.dnd_bind("<<Drop>>", lambda e: self._on_drop(e, self.cover_var))
+
+        self._bind_text(
+            ttk.Button(row_cover, style="Ghost.TButton", command=self._clear_cover),
+            "gui.cover_clear").pack(side="right", padx=(0, 4))
+        self._bind_text(ttk.Button(row_cover, style="Ghost.TButton",
+                       command=self._browse_cover), "gui.cover_choose").pack(side="right")
+
+        self._bind_text(ttk.Label(card, style="CardDim.TLabel", font=("Segoe UI", 8)),
+                        "gui.cover_hint").pack(anchor="w", pady=(4, 0))
+
         # Action buttons
         actions = ttk.Frame(self.files_tab)
         actions.pack(fill="x", pady=(4, 8))
@@ -329,6 +365,23 @@ class SkeGui(TkinterDnD.Tk):
         if path:
             var.set(path)
 
+    def _browse_cover(self):
+        """Pick the image that replaces the automatically sampled preview."""
+        path = filedialog.askopenfilename(
+            title=t("gui.cover_choose"),
+            filetypes=[
+                (t("gui.cover_filter_images"),
+                 "*.jpg *.jpeg *.png *.webp *.bmp *.gif *.avif *.heic *.heif *.tif *.tiff"),
+                (t("gui.cover_filter_all"), "*.*"),
+            ],
+        )
+        if path:
+            self.cover_var.set(path)
+
+    def _clear_cover(self):
+        """Back to the automatic frame sample."""
+        self.cover_var.set("")
+
     def _on_drop(self, event, var: tk.StringVar):
         # tkinterdnd2 wraps paths in curly braces if they contain spaces
         path = event.data.strip('{}')
@@ -372,15 +425,134 @@ class SkeGui(TkinterDnD.Tk):
     def _start_encrypt(self):
         if not self._validate():
             return
+        if self.skip_check_var.get():
+            self._begin_encrypt()
+            return
+        # The check runs on a worker thread, not here: it is a subprocess per
+        # video, and a folder of long files would freeze the window with no way
+        # to cancel.
         self._set_busy(True)
         self.progress["value"] = 0
+        self.status_var.set(t("gui.checking_stream"))
+        threading.Thread(target=self._check_then_encrypt, daemon=True).start()
+
+    def _check_then_encrypt(self):
+        """Probe on a worker, write the findings to the log, then encrypt.
+
+        No dialog. The answer is information, not a decision — encryption works
+        on any bytes — so stopping to ask would be friction for nothing. The log
+        line sits next to the file it describes and the run continues.
+        """
+        try:
+            problems = self._collect_stream_problems()
+        except Exception:  # noqa: BLE001 - a failed probe must not block the run
+            problems = []
+
+        if problems:
+            self.after(0, lambda: self._report_stream_problems(problems))
+
+        self.after(0, self._begin_encrypt)
+
+    def _begin_encrypt(self):
+        """Start the encryption worker. Called on the UI thread."""
+        self._set_busy(True)
+        self.progress["value"] = 0
+        self.status_var.set("")
         threading.Thread(target=self._do_encrypt, daemon=True).start()
+
+    def _collect_stream_problems(self):
+        """Walk the source and return `(path, verdict)` pairs that will not stream.
+
+        Never asks anything, so it is safe to run off the UI thread. Returns an
+        empty list for a source with nothing to report — including a machine
+        without ffprobe, where the honest answer is "cannot tell" rather than a
+        false alarm on every file.
+        """
+        src = Path(self.src_var.get())
+        problems = []
+        if src.is_file():
+            if not is_video_file(src):
+                return []
+            verdict = inspect_video(src)
+            if verdict.streamable or not verdict.probed or verdict.reason == "unreadable":
+                return []
+            return [(src, verdict)]
+
+        videos = []
+        for root, _dirs, files in os.walk(src):
+            for name in files:
+                path = Path(root) / name
+                if is_video_file(path):
+                    videos.append(path)
+
+        for index, path in enumerate(videos, start=1):
+            # Progress per file, so a folder of long videos does not look dead.
+            self.after(0, lambda p=path, i=index: self.status_var.set(
+                t("gui.checking_stream_of", done=i, total=len(videos), name=p.name)
+            ))
+            verdict = inspect_video(path)
+            if verdict.streamable or not verdict.probed or verdict.reason == "unreadable":
+                continue
+            problems.append((path, verdict))
+        return problems
+
+    def _report_stream_problems(self, problems) -> None:
+        """Write the findings into the log. UI thread."""
+        src = Path(self.src_var.get())
+        if len(problems) == 1 and src.is_file():
+            path, verdict = problems[0]
+            self._log(t("stream.heading", name=path.name), "err")
+            self._log("  " + self._stream_reason(verdict), "err")
+            if verdict.severity == "degraded":
+                self._log(t("stream.degraded_note"), "info")
+            self._log(
+                t("stream.fixable_note") if verdict.fixable else t("stream.unfixable_note"),
+                "info",
+            )
+            return
+
+        self._log(t("stream.tree_heading", count=len(problems)), "err")
+        for path, verdict in problems:
+            try:
+                shown = path.relative_to(src)
+            except ValueError:
+                shown = path
+            self._log(f"  {shown}  —  {self._stream_reason(verdict)}", "err")
+        self._log(t("stream.tree_note"), "info")
+
+    @staticmethod
+    def _stream_reason(verdict) -> str:
+        """Localized one-line reason for a verdict."""
+        key = {
+            "container": "stream.reason_container",
+            "video-codec": "stream.reason_video",
+            "audio-codec": "stream.reason_audio",
+            "fragmented": "stream.reason_fragmented",
+            "keyframes": "stream.reason_keyframes",
+            "unreadable": "stream.reason_unreadable",
+            "no-video": "stream.reason_no_video",
+        }.get(verdict.reason, "stream.reason_other")
+        return t(
+            key,
+            container=(verdict.container or "").upper(),
+            video=verdict.video_codec or "-",
+            audio=verdict.audio_codec or "-",
+            gop=f"{verdict.gop_sec:.0f}",
+        )
 
     def _do_encrypt(self):
         src = Path(self.src_var.get())
         dst = Path(self.dst_var.get())
         password = self.pw_var.get()
         key = derive_key(password, NAME_SALT)
+
+        # A cover is a per-file choice: one image cannot speak for a whole tree,
+        # so a folder run falls back to sampling each file. Resolve that once
+        # here rather than per file, and say so in the log.
+        cover = self.cover_var.get().strip() or None
+        if cover and not src.is_file():
+            self.after(0, lambda: self._log(t("gui.cover_needs_file"), "info"))
+            cover = None
 
         # Count files and folders
         all_items = []
@@ -427,7 +599,7 @@ class SkeGui(TkinterDnD.Tk):
                     # Encrypt file name
                     enc_fname = encrypt_name(item.name, key) + SKE_EXT
                     dst_file = enc_dir / enc_fname
-                    encrypt_file(item, dst_file, password)
+                    encrypt_file(item, dst_file, password, cover=cover)
                     msg = t("gui.item_file", name=rel_str)
                 else:
                     msg = t("gui.item_dir_encrypted", name=rel_str)

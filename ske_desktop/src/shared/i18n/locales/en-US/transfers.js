@@ -29,6 +29,8 @@ export default {
   emptyFinished: 'No finished tasks yet',
 
   statusQueued: 'Queued',
+  statusInspecting: 'Checking streamability…',
+  statusTranscoding: 'Transcoding {percent}%',
   statusEncrypting: 'Encrypting',
   statusUploading: 'Uploading {percent}%',
   statusStoring: 'Saving to cloud {percent}%',

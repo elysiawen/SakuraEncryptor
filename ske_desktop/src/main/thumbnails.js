@@ -25,6 +25,15 @@ const PROBE_TIMEOUT_MS = 15_000
 /** How long a failed lookup is trusted before probing the binaries again. */
 const TOOL_RETRY_MS = 30_000
 
+/**
+ * Ceiling for a user-supplied cover, after downscaling.
+ *
+ * A 512 px JPEG q80 lands around 40 KB, so this only ever catches a pathological
+ * source (an absurd aspect ratio, say). It is a container-bloat guard, not a
+ * quality knob.
+ */
+const COVER_MAX_BYTES = 2 * 1024 * 1024
+
 const VIDEO_EXT = new Set([
   'mp4', 'm4v', 'mkv', 'mov', 'avi', 'webm', 'ts', 'm2ts', 'flv', 'wmv', 'mpg', 'mpeg', '3gp',
 ])
@@ -113,15 +122,24 @@ function videoDuration(info) {
  * quarter of the payload. A missing ffmpeg is *not* one of those rules — it
  * throws, because a media entry without a preview can never be repaired short
  * of re-encrypting the file.
+ *
+ * `options.coverPath` replaces the automatic sample with an image the user
+ * picked. That path skips the sample-only rules (the "already fits in 512 px"
+ * and one-quarter-of-payload skips), because those exist to stop a *generated*
+ * preview from costing more than it is worth — a cover the user asked for is
+ * the point, not an optimisation. It is still downscaled to the same 512 px
+ * JPEG q80 and still bounded by COVER_MAX_BYTES.
  */
-export async function makeThumbnail(srcPath) {
+export async function makeThumbnail(srcPath, { coverPath = null } = {}) {
+  const tools = await resolveTools()
+  if (!tools) throw new Error(t('errors.noFfmpeg'))
+
+  if (coverPath) return renderCover(coverPath, tools)
+
   const ext = path.extname(srcPath).slice(1).toLowerCase()
   const isVideo = VIDEO_EXT.has(ext)
   // Formats that can never carry a preview are the only silent skip.
   if (!isVideo && !IMAGE_EXT.has(ext)) return null
-
-  const tools = await resolveTools()
-  if (!tools) throw new Error(t('errors.noFfmpeg'))
 
   let stat
   try {
@@ -201,6 +219,51 @@ export async function makeThumbnail(srcPath) {
   if (!data || data.length < 128) return null
   // Never spend more than a quarter of the payload on its own preview.
   if (data.length * 4 >= stat.size) return null
+
+  return data
+}
+
+/**
+ * Turn a user-picked cover image into the 512 px JPEG q80 the envelope expects.
+ *
+ * Throws rather than returning null: the caller asked for this specific image,
+ * so silently writing a preview-less container would hide the failure until the
+ * tile showed up blank. Any format ffmpeg can decode works (JPEG, PNG, WebP,
+ * HEIC, …), which is wider than the still-image whitelist the sampler uses.
+ */
+async function renderCover(coverPath, tools) {
+  let stat
+  try {
+    stat = await fsp.stat(coverPath)
+  } catch {
+    throw new Error(t('errors.coverMissing'))
+  }
+  if (!stat.isFile()) throw new Error(t('errors.coverNotFile'))
+  if (stat.size <= 0) throw new Error(t('errors.coverEmpty'))
+
+  let data
+  try {
+    const result = await run(
+      tools.ffmpeg,
+      [
+        '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-i', coverPath,
+        '-frames:v', '1',
+        '-vf', `scale=${THUMB_MAX_SIDE}:${THUMB_MAX_SIDE}:force_original_aspect_ratio=decrease`,
+        '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3',
+        '-',
+      ],
+      { timeout: VIDEO_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer' },
+    )
+    data = result.stdout
+  } catch {
+    // Undecodable image, or a container ffmpeg cannot open. The user picked it,
+    // so this has to be reported instead of dropped.
+    throw new Error(t('errors.coverUnreadable'))
+  }
+
+  if (!data || data.length < 128) throw new Error(t('errors.coverUnreadable'))
+  if (data.length > COVER_MAX_BYTES) throw new Error(t('errors.coverTooLarge'))
 
   return data
 }

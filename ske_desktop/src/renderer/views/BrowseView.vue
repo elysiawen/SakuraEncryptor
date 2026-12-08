@@ -896,7 +896,7 @@ async function pickUploads() {
   upload.show = true
 }
 
-async function submitUpload({ encrypt }) {
+async function submitUpload({ encrypt, transcode, verdicts }) {
   upload.busy = true
   upload.error = ''
   try {
@@ -905,6 +905,10 @@ async function submitUpload({ encrypt }) {
       path: cloud.path,
       files: upload.files,
       encrypt,
+      // The dialog answered the streaming question; pass that answer through so
+      // the queue does not probe the same files again.
+      transcode: transcode ?? null,
+      verdicts: verdicts || null,
     })
     upload.ids = (jobs || []).map((job) => job.id)
     upload.show = false

@@ -116,6 +116,8 @@ contextBridge.exposeInMainWorld('ske', {
     pickFile: () => invoke('dialog:pickFile'),
     /** Plaintext sources to encrypt; multiple files per pick. */
     pickSourceFiles: () => invoke('dialog:pickSourceFiles'),
+    /** An image to use as the preview instead of the automatic frame sample. */
+    pickCover: () => invoke('dialog:pickCover'),
     /** Files to upload to the current cloud folder, sizes included. */
     pickUploadFiles: () => invoke('dialog:pickUploadFiles'),
     pickDirectory: () => invoke('dialog:pickDirectory'),
@@ -172,6 +174,13 @@ contextBridge.exposeInMainWorld('ske', {
 
   jobs: {
     list: () => invoke('jobs:list'),
+    /**
+     * Answer a job parked in `blocked` by the stream check.
+     *
+     * `action`: `'encrypt'` (as it is), `'transcode'` (re-encode first), or
+     * `'cancel'`.
+     */
+    chooseStream: (payload) => invoke('jobs:chooseStream', payload),
     add: (payload) => invoke('jobs:add', payload),
     cancel: (id) => invoke('jobs:cancel', id),
     clear: () => invoke('jobs:clear'),
@@ -209,6 +218,8 @@ contextBridge.exposeInMainWorld('ske', {
     list: () => invoke('uploads:list'),
     /** Dropped paths → `{ path, name, size }`, folders filtered out in main. */
     prepare: (paths) => invoke('uploads:prepare', paths),
+    /** Videos that cannot stream as-is, so the dialog can offer a transcode. */
+    inspect: (payload) => invoke('uploads:inspect', payload),
     add: (payload) => invoke('uploads:add', payload),
     cancel: (id) => invoke('uploads:cancel', id),
     clear: () => invoke('uploads:clear'),

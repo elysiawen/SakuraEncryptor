@@ -29,6 +29,8 @@ export default {
   emptyFinished: '还没有结束的任务',
 
   statusQueued: '排队中',
+  statusInspecting: '检查能否流式播放…',
+  statusTranscoding: '转码中 {percent}%',
   statusEncrypting: '加密中',
   statusUploading: '上传中 {percent}%',
   statusStoring: '写入云端 {percent}%',

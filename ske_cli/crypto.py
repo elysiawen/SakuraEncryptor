@@ -82,6 +82,11 @@ THUMB_HEADER_SIZE = len(THUMB_MAGIC) + THUMB_NONCE_SIZE + THUMB_LEN_SIZE  # 22
 # display. 512 keeps them crisp without inflating the envelope (JPEG q80 ≈ 40 KB).
 THUMB_MAX_SIDE = 512
 
+# Ceiling for a user-supplied cover, after downscaling. A 512 px JPEG q80 lands
+# around 40 KB, so this only ever catches a pathological source. It is a
+# container-bloat guard, not a quality knob.
+COVER_MAX_BYTES = 2 * 1024 * 1024
+
 # Video containers we can sample a frame from (ffmpeg is optional).
 VIDEO_SUFFIXES = {
     ".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm",
@@ -239,6 +244,7 @@ def encrypt_file(
     dst: str | Path,
     password: str,
     thumbnail: bytes | None = None,
+    cover: str | Path | None = None,
 ) -> None:
     """
     Encrypt *src* into *dst* using the .ske chunked format (version 001).
@@ -250,6 +256,12 @@ def encrypt_file(
     A small JPEG preview is encrypted in the envelope between the header and
     the body. Pass *thumbnail* to supply one; leave it as None to generate a
     preview automatically for image sources.
+
+    *cover* is the user-facing version of *thumbnail*: a path to an image that
+    should become the preview instead of the automatic sample. It takes
+    precedence over *thumbnail* and skips the "is a preview worth it" rules,
+    because a cover the user chose is the point rather than an optimisation.
+    Raises ``ValueError`` when that image cannot be used.
     """
     src = Path(src)
     dst = Path(dst)
@@ -267,7 +279,11 @@ def encrypt_file(
     options = encode_options(key, iterations)
     aad = header_prefix + options  # AAD_SIZE bytes
 
-    if thumbnail is None:
+    if cover is not None:
+        # Render before opening the output: an unusable cover must not leave a
+        # half-written container behind.
+        thumbnail = render_cover(cover)
+    elif thumbnail is None:
         thumbnail = generate_thumbnail(src)
 
     thumb_nonce = os.urandom(THUMB_NONCE_SIZE)
@@ -340,6 +356,51 @@ def generate_thumbnail(
     # whole than to preview.
     if not data or len(data) < 128 or len(data) * 4 >= src_size:
         return None
+    return data
+
+
+def render_cover(cover: str | Path, max_side: int = THUMB_MAX_SIDE) -> bytes:
+    """
+    Re-encode a user-supplied cover image into the envelope's JPEG form.
+
+    Unlike :func:`generate_thumbnail` this never returns None and never applies
+    the "is a preview worth it" skips: the caller asked for this image, so the
+    only acceptable outcomes are the JPEG bytes or an error. Any format Pillow
+    can decode works; a video file is rejected rather than silently sampled.
+
+    Raises ``ValueError`` with a message suitable for the user when the cover
+    is missing, empty, undecodable, or still too large after downscaling.
+    """
+    cover = Path(cover)
+    try:
+        if not cover.is_file():
+            raise ValueError(f"Cover image not found: {cover}")
+        if cover.stat().st_size <= 0:
+            raise ValueError(f"Cover image is empty: {cover}")
+    except OSError as exc:
+        raise ValueError(f"Cover image not found: {cover}") from exc
+
+    try:
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - depends on the install
+        raise ValueError(
+            "Pillow is required to use a custom cover: pip install Pillow"
+        ) from exc
+
+    try:
+        with Image.open(cover) as image:
+            data = _jpeg_preview(image, max_side)
+    except Exception as exc:
+        # Pillow raises UnidentifiedImageError for anything it cannot parse,
+        # a video included. The message has to name the file either way.
+        raise ValueError(f"Could not read the cover image: {cover}") from exc
+
+    if not data or len(data) < 128:
+        raise ValueError(f"Could not read the cover image: {cover}")
+    if len(data) > COVER_MAX_BYTES:
+        raise ValueError(
+            f"Cover is too large: {len(data)} bytes after scaling to {max_side}px"
+        )
     return data
 
 

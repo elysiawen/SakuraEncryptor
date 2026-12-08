@@ -44,6 +44,9 @@ export default {
   enqueueJobFailed: 'Could not add it to the queue',
   cancelFailed: 'Could not cancel it',
   cancelJobFailed: 'Could not cancel',
+  chooseStreamFailed: 'Could not submit the choice',
+  jobMissing: 'That job no longer exists',
+  jobNotWaiting: 'That job is not waiting for a choice',
   cleanFailed: 'Could not clean up',
   deleteFileFailed: 'Could not delete the file',
   uploadGone: 'That upload is no longer in the list',
@@ -201,4 +204,11 @@ export default {
   playerGone: 'That player is gone; choose it again',
   noPlayer: 'No external player found; pick one in Settings, or copy a play link and paste it into your player',
   noFfmpeg: 'The bundled ffmpeg is missing, so previews cannot be generated',
+
+  /** Covers the user supplies instead of the automatic frame sample. */
+  coverMissing: 'That cover image cannot be found',
+  coverNotFile: 'The cover must be an image file',
+  coverEmpty: 'That cover image is empty',
+  coverUnreadable: 'That cover image cannot be read; try another one',
+  coverTooLarge: 'That cover is too large: still over 2 MB after scaling to 512 px',
 }

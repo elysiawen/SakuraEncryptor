@@ -51,7 +51,24 @@ export async function prepareUploads(paths) {
 /**
  * @param {{ sessionId: string, path: string, files: { path: string, name?: string }[], encrypt?: boolean }} input
  */
-export async function enqueueUploads({ sessionId, path, files, encrypt = true }) {
+/**
+ * Queue a batch.
+ *
+ * `transcode` is the answer to the streaming question: `'auto'` fixes the files
+ * that cannot play, `'off'` uploads them untouched, `null` means the question
+ * never came up (no video in the batch, or the check could not run).
+ *
+ * `verdicts` carries the probe results the dialog already showed, keyed by path,
+ * so the queue does not spawn ffprobe a second time per file.
+ */
+export async function enqueueUploads({
+  sessionId,
+  path,
+  files,
+  encrypt = true,
+  transcode = null,
+  verdicts = null,
+}) {
   // Reactive proxies cannot cross IPC: structured clone rejects a Vue proxy
   // with a bare "An object could not be cloned", which reads like a main
   // process bug. Rebuild the list as plain records first.
@@ -61,7 +78,14 @@ export async function enqueueUploads({ sessionId, path, files, encrypt = true })
     size: file.size,
   }))
 
-  const res = await window.ske.uploads.add({ sessionId, path, files: plainFiles, encrypt })
+  const res = await window.ske.uploads.add({
+    sessionId,
+    path,
+    files: plainFiles,
+    encrypt,
+    transcode,
+    verdicts,
+  })
   if (!res?.ok) throw new Error(res?.error || t('errors.enqueueUploadFailed'))
   if (res.uploads) uploads.items = res.uploads
   return res.jobs

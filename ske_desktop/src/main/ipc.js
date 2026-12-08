@@ -29,6 +29,19 @@ function handle(channel, fn) {
 /** Subtitle containers are plain text; anything bigger is not a subtitle. */
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
 
+/**
+ * Extensions offered by the cover picker.
+ *
+ * Wider than the still-image whitelist `makeThumbnail` samples, because a cover
+ * goes straight through ffmpeg rather than through the "is this worth a
+ * preview" rules. The `All files` filter stays available, so a format missing
+ * here is still reachable.
+ */
+const COVER_EXTENSIONS = [
+  'jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'avif',
+  'heic', 'heif', 'tif', 'tiff', 'jxl',
+]
+
 /** Language tags that make `song.zh.lrc` a better pick than `song.foo.lrc`. */
 const LYRICS_LANG_TAGS = [
   'zh',
@@ -326,6 +339,28 @@ export function registerIpc({
               { name: t('dialogs.filterAllFiles'), extensions: ['*'] },
             ]
           : [{ name: t('dialogs.filterAllFiles'), extensions: ['*'] }],
+    })
+    return { path: result.canceled ? null : result.filePaths[0] }
+  })
+
+  /**
+   * Pick an image to use as a container's preview instead of the automatic
+   * frame sample.
+   *
+   * Filtered to images on purpose: unlike the source picker, this one accepts
+   * exactly what the preview envelope can hold, so the OS dialog does the
+   * first round of validation.
+   */
+  handle('dialog:pickCover', async () => {
+    const win = mainWindow()
+    if (!win) return { path: null }
+    const result = await dialog.showOpenDialog(win, {
+      title: t('dialogs.pickCover'),
+      properties: ['openFile'],
+      filters: [
+        { name: t('dialogs.filterImages'), extensions: COVER_EXTENSIONS },
+        { name: t('dialogs.filterAllFiles'), extensions: ['*'] },
+      ],
     })
     return { path: result.canceled ? null : result.filePaths[0] }
   })
@@ -771,7 +806,7 @@ export function registerIpc({
   handle('jobs:list', () => ({ jobs: jobs.snapshot() }))
 
   handle('jobs:add', (_e, payload = {}) => {
-    const { srcPath, destDir, password } = payload
+    const { srcPath, destDir, password, coverPath } = payload
     if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
 
     // An empty password field means "use the active profile's media password",
@@ -789,11 +824,28 @@ export function registerIpc({
         // a missing one is permanent. `JobQueue` keeps the option only so tests
         // can skip ffmpeg.
         thumbnails: true,
+        // Absent means "sample it automatically", which stays the default.
+        coverPath: coverPath || null,
+        // The workspace switch, not a per-drop question. When on, the queue row
+        // reports what will not stream instead of the check being a dialog the
+        // user has to dismiss before anything starts.
+        streamCheck: !storage.settings?.encrypt?.skipStreamCheck,
       }),
     }
   })
 
   handle('jobs:cancel', (_e, id) => ({ cancelled: jobs.cancel(id), jobs: jobs.snapshot() }))
+
+  /**
+   * Answer the question a blocked job is waiting on.
+   *
+   * `action` is `'encrypt'`, `'transcode'` or `'cancel'`. The job only reaches
+   * `blocked` when the scan found a source that will not stream, so this is the
+   * only place that choice is made.
+   */
+  handle('jobs:chooseStream', (_e, payload = {}) => ({
+    jobs: jobs.chooseStreamAction(payload.id, payload.action),
+  }))
 
   handle('jobs:clear', () => ({ jobs: jobs.clearFinished() }))
 
@@ -904,6 +956,23 @@ export function registerIpc({
     // push files into it.
     requireUnlocked()
     return { ...uploads.add(payload), uploads: uploads.snapshot() }
+  })
+
+  /**
+   * Probe a batch for videos that cannot stream as they stand.
+   *
+   * Runs before the confirmation dialog so it can name the offending files and
+   * offer a transcode. A missing ffmpeg is not an error here: the answer is
+   * simply "nothing found", because the upload still works — it just cannot be
+   * checked or fixed on this machine.
+   */
+  handle('uploads:inspect', async (_e, payload = {}) => {
+    const files = payload?.files || payload?.paths || []
+    try {
+      return await uploads.inspect(files)
+    } catch (err) {
+      return { checked: 0, blocked: [], error: err.message }
+    }
   })
 
   handle('uploads:cancel', (_e, id) => ({ cancelled: uploads.cancel(id), uploads: uploads.snapshot() }))

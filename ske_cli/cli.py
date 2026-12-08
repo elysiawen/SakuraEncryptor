@@ -27,6 +27,7 @@ from ske_cli.crypto import (
     encrypt_name,
 )
 from ske_cli.i18n import normalize_language, set_language, t
+from ske_cli.streamability import inspect_video, is_video_file
 
 SKE_EXT = ".ske"
 
@@ -57,8 +58,107 @@ class _LocalizedGroup(click.Group):
         return option
 
 
-def _walk_and_encrypt(src_dir: Path, dst_dir: Path, password: str, include_root: bool = False) -> None:
-    """Recursively encrypt a directory tree."""
+def _reason_text(verdict) -> str:
+    """Turn a verdict into one localized line for the terminal."""
+    key = {
+        "container": "stream.reason_container",
+        "video-codec": "stream.reason_video",
+        "audio-codec": "stream.reason_audio",
+        "fragmented": "stream.reason_fragmented",
+        "keyframes": "stream.reason_keyframes",
+        "unreadable": "stream.reason_unreadable",
+        "no-video": "stream.reason_no_video",
+    }.get(verdict.reason, "stream.reason_other")
+    return t(
+        key,
+        container=(verdict.container or "").upper(),
+        video=verdict.video_codec or "-",
+        audio=verdict.audio_codec or "-",
+        gop=f"{verdict.gop_sec:.0f}",
+    )
+
+
+def _confirm_streamable(src: Path, assume_yes: bool) -> bool:
+    """Check one file and, if it cannot stream, ask whether to continue.
+
+    Returns True when encryption should proceed. A non-video file, a streamable
+    video, or a machine without ffprobe all proceed silently: there is nothing
+    useful to say.
+
+    The question defaults to *no*, because the whole point of encrypting for the
+    web client is that it will be played there. ``--yes`` skips the prompt for
+    scripts, which is why the flag exists rather than only an interactive path.
+    """
+    if not is_video_file(src):
+        return True
+
+    verdict = inspect_video(src)
+    # `unreadable` here usually means ffprobe is missing, which is an install
+    # problem rather than a property of the file: do not block on it.
+    if verdict.streamable or not verdict.probed or verdict.reason == "unreadable":
+        return True
+
+    click.echo(t("stream.heading", name=src.name), err=True)
+    click.echo(f"  {_reason_text(verdict)}", err=True)
+    if verdict.severity == "degraded":
+        click.echo(t("stream.degraded_note"), err=True)
+    if verdict.fixable:
+        click.echo(t("stream.fixable_note"), err=True)
+    else:
+        click.echo(t("stream.unfixable_note"), err=True)
+
+    if assume_yes:
+        click.echo(t("stream.continuing"), err=True)
+        return True
+    return click.confirm(t("stream.confirm"), default=False, err=True)
+
+
+def _report_tree_streamability(src_dir: Path, assume_yes: bool) -> None:
+    """Warn about every video in a tree that will not stream, then continue.
+
+    A tree has no single answer and prompting per file would be unusable, so
+    this reports the list up front and encrypts everything either way. The user
+    asked for the whole folder; refusing it because some files need a re-mux
+    would be the wrong trade.
+    """
+    problems = []
+    for root, _dirs, files in os.walk(src_dir):
+        for name in files:
+            path = Path(root) / name
+            if not is_video_file(path):
+                continue
+            verdict = inspect_video(path)
+            if verdict.streamable or not verdict.probed or verdict.reason == "unreadable":
+                continue
+            problems.append((path, verdict))
+
+    if not problems:
+        return
+
+    click.echo(t("stream.tree_heading", count=len(problems)), err=True)
+    for path, verdict in problems:
+        try:
+            shown = path.relative_to(src_dir)
+        except ValueError:
+            shown = path
+        click.echo(f"  {shown}  —  {_reason_text(verdict)}", err=True)
+    click.echo(t("stream.tree_note"), err=True)
+
+
+def _walk_and_encrypt(
+    src_dir: Path,
+    dst_dir: Path,
+    password: str,
+    include_root: bool = False,
+    cover: str | None = None,
+) -> None:
+    """
+    Recursively encrypt a directory tree.
+
+    *cover* is ignored here: one image cannot stand in for a whole tree, and
+    silently stamping every file with it would be worse than sampling each one.
+    ``encrypt`` only forwards it for a single-file source.
+    """
     key = derive_key(password, NAME_SALT)
 
     for root, dirs, files in os.walk(src_dir):
@@ -183,7 +283,39 @@ def _build_cli() -> click.Group:
     @click.option("-o", "--output", "dst", required=True, type=click.Path(), cls=_LocalizedOption, help=t("cli.output_encrypt"))
     @click.option("-p", "--password", required=True, prompt=t("cli.prompt_password"), hide_input=True, cls=_LocalizedOption, help=t("cli.password"))
     @click.option("-r", "--include-root", is_flag=True, cls=_LocalizedOption, help=t("cli.include_root"))
-    def encrypt(src: str, dst: str, password: str, include_root: bool) -> None:
+    @click.option(
+        "-c",
+        "--cover",
+        "cover",
+        default=None,
+        type=click.Path(exists=True, dir_okay=False),
+        cls=_LocalizedOption,
+        help=t("cli.cover"),
+    )
+    @click.option(
+        "--check-stream/--no-check-stream",
+        "check_stream",
+        default=True,
+        cls=_LocalizedOption,
+        help=t("cli.check_stream"),
+    )
+    @click.option(
+        "--yes",
+        "-y",
+        "assume_yes",
+        is_flag=True,
+        cls=_LocalizedOption,
+        help=t("cli.assume_yes"),
+    )
+    def encrypt(
+        src: str,
+        dst: str,
+        password: str,
+        include_root: bool,
+        cover: str | None,
+        check_stream: bool,
+        assume_yes: bool,
+    ) -> None:
         src_path = Path(src).resolve()
         dst_path = Path(dst).resolve()
 
@@ -192,10 +324,29 @@ def _build_cli() -> click.Group:
             key = derive_key(password, NAME_SALT)
             enc_fname = encrypt_name(src_path.name, key) + SKE_EXT
             dst_file = dst_path / enc_fname
+
+            # The container is what the browser will end up streaming, so a file
+            # that cannot play is worth saying out loud *before* the user waits
+            # through an encryption pass. The answer does not block by default:
+            # encrypting a file for local use is perfectly reasonable, and the
+            # warning is about playback, not about the file being bad.
+            if check_stream and not _confirm_streamable(src_path, assume_yes):
+                click.echo(t("cli.cancelled"), err=True)
+                sys.exit(1)
+
             dst_path.mkdir(parents=True, exist_ok=True)
             click.echo(t("cli.encrypting_to", src=src_path.name, dst=dst_file))
-            encrypt_file(src_path, dst_file, password)
+            try:
+                encrypt_file(src_path, dst_file, password, cover=cover)
+            except ValueError as exc:
+                click.echo(t("cli.error", message=exc), err=True)
+                sys.exit(1)
         else:
+            if cover:
+                # A cover is a per-file choice; a tree has no single one.
+                click.echo(t("cli.cover_needs_file"), err=True)
+            if check_stream:
+                _report_tree_streamability(src_path, assume_yes)
             _walk_and_encrypt(src_path, dst_path, password, include_root=include_root)
         click.echo(t("cli.done"))
 

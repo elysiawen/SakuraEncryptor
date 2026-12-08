@@ -44,6 +44,9 @@ export default {
   enqueueJobFailed: '无法加入队列',
   cancelFailed: '取消失败',
   cancelJobFailed: '无法取消',
+  chooseStreamFailed: '无法提交选择',
+  jobMissing: '找不到这个任务',
+  jobNotWaiting: '这个任务没有在等待选择',
   cleanFailed: '清理失败',
   deleteFileFailed: '无法删除文件',
   uploadGone: '这条上传记录已经不在列表里了',
@@ -200,4 +203,11 @@ export default {
   playerGone: '这个播放器已经不存在了，请重新选择',
   noPlayer: '没有找到外部播放器，请在设置里指定，或用「复制播放链接」粘到播放器里',
   noFfmpeg: '缺少内置 ffmpeg，无法生成预览图',
+
+  /** Covers the user supplies instead of the automatic frame sample. */
+  coverMissing: '找不到这张封面图片',
+  coverNotFile: '封面必须是一个图片文件',
+  coverEmpty: '封面图片是空的',
+  coverUnreadable: '无法读取这张封面图片，换一张试试',
+  coverTooLarge: '这张封面太大，缩到 512px 后仍超过 2 MB',
 }

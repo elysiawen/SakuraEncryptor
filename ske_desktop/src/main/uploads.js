@@ -29,7 +29,9 @@ import path from 'node:path'
 import { MULTIPART_MIN_BYTES } from './remote-client.js'
 import { encryptName } from './ske-names.js'
 import { encryptFile } from './ske-writer.js'
+import { inspectVideo, isVideoFile } from './streamability.js'
 import { makeThumbnail } from './thumbnails.js'
+import { transcodeToStreamable } from './transcode.js'
 
 /**
  * Two at a time, like the other queues: AES-GCM saturates a core and the rest
@@ -104,6 +106,9 @@ export class UploadQueue {
       totalBytes: job.totalBytes,
       uploadBytes: job.uploadBytes,
       encryptRatio: job.encryptRatio,
+      /** Whether this row was re-encoded, and how far that got. */
+      transcoded: !!job.transcoded,
+      transcodeRatio: job.transcodeRatio || 0,
       sentBytes: job.sentBytes,
       storedBytes: job.storedBytes,
       error: job.error,
@@ -465,9 +470,22 @@ export class UploadQueue {
   /**
    * Queue a batch for one folder.
    *
-   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string } | string)[], encrypt?: boolean }} input
+   * `transcode` is the answer the user gave when the pre-upload check found a
+   * video that cannot stream as-is: `'auto'` (transcode the ones that need it),
+   * `'off'` (upload untouched) or `null` (nobody asked — see `#run`). The check
+   * itself runs here so a batch is never queued with a verdict the UI has not
+   * already shown.
+   *
+   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string } | string)[], encrypt?: boolean, transcode?: 'auto'|'off'|null, verdicts?: Record<string, object> }} input
    */
-  add({ sessionId, path: plainPath = '/', files = [], encrypt = true } = {}) {
+  add({
+    sessionId,
+    path: plainPath = '/',
+    files = [],
+    encrypt = true,
+    transcode = null,
+    verdicts = null,
+  } = {}) {
     const list = (Array.isArray(files) ? files : [])
       .map((file) => (typeof file === 'string' ? { path: file } : file))
       .filter((file) => file?.path)
@@ -489,6 +507,18 @@ export class UploadQueue {
         srcPath: file.path,
         encrypt: !!encrypt,
         target: { ...target },
+        /**
+         * Transcoding state.
+         *
+         * `transcode` is the user's answer; `verdict` is the probe result the
+         * UI already showed them. When the caller supplies a verdict the check
+         * is not repeated — probing is a subprocess per file and the answer
+         * cannot have changed in the seconds since the dialog opened.
+         */
+        transcode,
+        verdict: verdicts?.[file.path] || null,
+        transcoded: false,
+        transcodeRatio: 0,
         /** Server-side task id, once AList has queued the storage write. */
         taskId: '',
         /** Chunked uploads: the name on the server and the kept container. */
@@ -514,6 +544,65 @@ export class UploadQueue {
     this.#pump()
 
     return { jobs: created.map((job) => ({ id: job.id, name: job.name, status: job.status })) }
+  }
+
+  /**
+   * Probe a batch before it is queued.
+   *
+   * Returns one entry per video that cannot stream as it stands, so the dialog
+   * can name the files and the reason. Non-video files are not probed at all —
+   * there is nothing to ask about.
+   *
+   * Never throws for a broken file: an unreadable one comes back with reason
+   * `unreadable`, which the dialog shows as "cannot tell" rather than silently
+   * offering a transcode that would also fail.
+   *
+   * @param {(string|{path: string})[]} files
+   * @returns {Promise<{ checked: number, blocked: object[] }>}
+   */
+  async inspect(files = []) {
+    const paths = (Array.isArray(files) ? files : [])
+      .map((file) => (typeof file === 'string' ? file : file?.path))
+      .filter(Boolean)
+
+    const blocked = []
+    let checked = 0
+    for (const filePath of paths) {
+      if (!isVideoFile(filePath)) continue
+      let verdict
+      try {
+        verdict = await inspectVideo(filePath)
+      } catch {
+        // A missing ffprobe is an install problem, not a property of the file:
+        // the upload still works, it just cannot be checked or transcoded.
+        continue
+      }
+      checked += 1
+      if (verdict.streamable) continue
+      blocked.push({
+        path: filePath,
+        name: path.basename(filePath),
+        reason: verdict.reason,
+        /** `'fatal'` will not play; `'degraded'` plays but seeks slowly. */
+        severity: verdict.severity,
+        container: verdict.container,
+        videoCodec: verdict.videoCodec,
+        audioCodec: verdict.audioCodec,
+        /** Measured keyframe interval, so the dialog can say how far apart. */
+        gopSec: verdict.gopSec || 0,
+        gopKnown: !!verdict.gopKnown,
+        faststart: verdict.faststart,
+        fragmented: !!verdict.fragmented,
+        sizeBytes: verdict.sizeBytes,
+        durationSec: verdict.durationSec,
+        width: verdict.width || 0,
+        height: verdict.height || 0,
+        /** Whether a transcode could actually fix this one. */
+        fixable: verdict.reason !== 'unreadable' && verdict.reason !== 'no-video',
+        verdict,
+      })
+    }
+    return { checked, blocked }
   }
 
   #pump() {
@@ -542,6 +631,8 @@ export class UploadQueue {
     let temp = ''
     let sourcePath = job.srcPath
     let uploadName = job.name
+    /** Set when this job transcoded; removed in the finally block. */
+    let transcodedTemp = ''
 
     try {
       const stat = await fsp.stat(job.srcPath)
@@ -549,23 +640,83 @@ export class UploadQueue {
       job.totalBytes = stat.size
       job.uploadBytes = stat.size
 
+      // Transcode first, so everything downstream (preview, encryption, the
+      // bytes on the wire) works on the streamable file. The verdict was taken
+      // when the batch was queued; if the caller did not supply one and the
+      // user did not decline, probe now.
+      const wantsTranscode = job.transcode !== 'off' && isVideoFile(job.srcPath)
+      if (wantsTranscode) {
+        job.phase = 'inspecting'
+        this.#scheduleEmit()
+
+        let verdict = job.verdict
+        if (!verdict) {
+          try {
+            verdict = await inspectVideo(job.srcPath)
+          } catch {
+            // No ffprobe: upload as-is rather than failing the job.
+            verdict = null
+          }
+        }
+        // `null` transcode means nobody was asked, so only fix it when the user
+        // explicitly said `'auto'`. A plain upload that happens to be a
+        // streamable video must not start re-encoding on its own.
+        //
+        // Both severities are fixable — a re-mux is cheap and a re-encode is
+        // what the user agreed to — but `unreadable` and `no-video` are not.
+        const shouldFix = verdict && !verdict.streamable &&
+          job.transcode === 'auto' && verdict.reason !== 'unreadable' &&
+          verdict.reason !== 'no-video'
+
+        if (shouldFix) {
+          job.phase = 'transcoding'
+          job.transcodeRatio = 0
+          this.#scheduleEmit()
+
+          await fsp.mkdir(this.tempDir, { recursive: true })
+          transcodedTemp = path.join(this.tempDir, `${job.id}.mp4`)
+          await transcodeToStreamable({
+            src: job.srcPath,
+            dst: transcodedTemp,
+            verdict,
+            durationSec: verdict.durationSec || 0,
+            signal: controller.signal,
+            onProgress: (ratio) => {
+              job.transcodeRatio = ratio
+              this.#scheduleEmit()
+            },
+          })
+          if (controller.signal.aborted) throw new Error(t('errors.cancelled'))
+
+          job.transcodeRatio = 1
+          job.transcoded = true
+          sourcePath = transcodedTemp
+          // The stored name keeps the source's stem but the container is now
+          // MP4; leaving `.mkv` on it would misdescribe the bytes.
+          uploadName = `${path.basename(job.name, path.extname(job.name))}.mp4`
+        }
+      }
+
+      const uploadStat = await fsp.stat(sourcePath)
+      job.totalBytes = uploadStat.size
+
       if (job.encrypt) {
         job.phase = 'encrypting'
-        uploadName = `${encryptName(job.name, target.nameKey)}.ske`
+        uploadName = `${encryptName(uploadName, target.nameKey)}.ske`
         await fsp.mkdir(this.tempDir, { recursive: true })
         temp = path.join(this.tempDir, `${job.id}.ske`)
 
         // Same preview the local encryptor embeds, so an uploaded image gets a
         // tile without any extra round trip.
-        const thumbnail = await makeThumbnail(job.srcPath)
+        const thumbnail = await makeThumbnail(sourcePath)
         await encryptFile({
-          src: job.srcPath,
+          src: sourcePath,
           dst: temp,
           password: target.password,
           thumbnail,
           signal: controller.signal,
           onProgress: (processed) => {
-            job.encryptRatio = Math.min(1, processed / Math.max(1, stat.size))
+            job.encryptRatio = Math.min(1, processed / Math.max(1, uploadStat.size))
             this.#scheduleEmit()
           },
         })
@@ -575,6 +726,8 @@ export class UploadQueue {
         // per MiB, so the transfer is measured against its own size instead of
         // the source's — otherwise the bar would finish slightly past 100%.
         job.uploadBytes = (await fsp.stat(temp)).size
+      } else {
+        job.uploadBytes = uploadStat.size
       }
 
       // Enough to find this file on the server later: the account that owns it
@@ -637,6 +790,9 @@ export class UploadQueue {
     } finally {
       this.controllers.delete(job.id)
       if (temp) await fsp.rm(temp, { force: true }).catch(() => {})
+      // A transcoded intermediate is never the user's file: drop it whether the
+      // job succeeded, failed or was cancelled.
+      if (transcodedTemp) await fsp.rm(transcodedTemp, { force: true }).catch(() => {})
       if (job.payloadPath) {
         await fsp.rm(job.payloadPath, { force: true }).catch(() => {})
         job.payloadPath = ''

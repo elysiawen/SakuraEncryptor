@@ -44,6 +44,16 @@ export const DEFAULT_SETTINGS = {
   },
   encrypt: {
     outputDir: '',
+    /**
+     * Skip the pre-encryption streamability probe.
+     *
+     * Off by default: the check is what catches a file that will not play, and
+     * a user who never sees it cannot know to turn it on. It is a preference
+     * rather than a per-drop checkbox because the reason to skip is stable —
+     * encrypting for local storage, or a folder of files already known good —
+     * and re-deciding on every drop is noise.
+     */
+    skipStreamCheck: false,
   },
   download: {
     /** Empty means "ask every time": there is no sane cross-platform default. */

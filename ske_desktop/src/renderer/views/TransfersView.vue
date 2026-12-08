@@ -105,7 +105,12 @@
             </template>
             <template v-else>
               <div
-                v-if="job.phase === 'encrypting'"
+                v-if="job.phase === 'transcoding'"
+                class="fill sent"
+                :style="{ width: `${(job.transcodeRatio || 0) * 100}%` }"
+              />
+              <div
+                v-else-if="job.phase === 'encrypting'"
                 class="fill sent"
                 :style="{ width: `${encryptPercent(job)}%` }"
               />
@@ -364,10 +369,15 @@ function statusText(job) {
     case 'queued':
       return t('transfers.statusQueued')
     case 'running':
-      // Uploading has three visible stages, and saying which one is running is
-      // the point: the file is on the server long before it is on the cloud,
-      // and only the second number explains why the network looks idle.
+      // Uploading has four visible stages, and saying which one is running is
+      // the point: a transcode is the longest of them by far, the file is on the
+      // server long before it is on the cloud, and only the last number explains
+      // why the network looks idle.
       if (job.kind === 'upload') {
+        if (job.phase === 'inspecting') return t('transfers.statusInspecting')
+        if (job.phase === 'transcoding') {
+          return t('transfers.statusTranscoding', { percent: Math.round((job.transcodeRatio || 0) * 100) })
+        }
         if (job.phase === 'encrypting') return t('transfers.statusEncrypting')
         if (job.phase === 'storing') {
           return job.storedBytes === null

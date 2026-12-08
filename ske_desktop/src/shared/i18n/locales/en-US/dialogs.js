@@ -5,7 +5,9 @@ export default {
   pickUpload: 'Choose files to upload',
   pickPlayer: 'Choose an external player',
   pickDirectory: 'Choose a folder',
+  pickCover: 'Choose a cover image',
   filterContainer: 'Sakura Encryptor container',
   filterExecutable: 'Executables',
+  filterImages: 'Images',
   filterAllFiles: 'All files',
 }

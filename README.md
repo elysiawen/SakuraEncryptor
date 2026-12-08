@@ -34,7 +34,7 @@
 - **`ske_desktop/`**：Electron + Vue 3 桌面客户端。云端库、本地库、加密工作台与传输队列合一，自带启动锁、托盘与可选的本地服务器（运行时下载 AList / OpenList，见 `src/main/embedded/`）。
 - **`ske_android/`**：Kotlin + Jetpack Compose 安卓客户端。支持本地加解密、AList / OpenList 云端浏览与流式解密播放；`openlist-lib/` 用 gomobile 把 OpenList 编译成 AAR，供「内置服务器」使用。
 - **`ske_extension/`**：Chrome 扩展（Sakura Encryptor 跨域小助手）。为指定网盘的跨域响应补上 `Access-Control-Allow-Origin`，让 Web 端能直接读取不支持 CORS 的网盘。
-- **`tests/`**：完善的加密一致性测试脚本。
+- **`tests/`**：加密一致性与流式判据的测试。`pytest tests` 跑全部，其中 `test_streamability.py` 会把同一批视频跑过 Python 与桌面端两套判据并比对，任何分歧都失败。
 
 ---
 
@@ -51,11 +51,22 @@ pip install .          # 安装后提供 ske / ske-gui 命令
 ske encrypt -i "my_video.mp4" -o ./encrypted -p "your-password"
 ske encrypt -i ./videos -o ./encrypted -p "your-password" -r   # -r 将源文件夹名一并纳入加密树
 
+# 用指定图片作为封面，替代自动抽取的预览帧（仅单个文件）
+ske encrypt -i "my_video.mp4" -o ./encrypted -p "your-password" -c ./cover.jpg
+
+# 跳过加密前的流式播放检查，或遇到问题时直接继续
+ske encrypt -i ./videos -o ./encrypted -p "your-password" --no-check-stream
+ske encrypt -i "movie.mkv" -o ./encrypted -p "your-password" -y
+
 # 解密还原
 ske decrypt -i ./encrypted -o ./restored -p "your-password"
 ```
 
 也可以用 `python -m ske_cli ...` 调用；图形界面（支持拖拽）运行 `ske-gui`。
+
+图形界面里同样可以给单个文件指定封面：「文件模式」页的「封面」一行选一张图片即可，留空则按自动抽帧处理。目录任务始终逐个抽帧。
+
+**加密前会检查视频能否在线播放。** 容器最终是给浏览器流式播放的，所以不能播放的文件在加密前就会提示原因（容器/编码不支持、分片 MP4、关键帧间隔过长），单文件询问是否继续，目录则列出清单后照常加密。判据与桌面端完全一致——`tests/test_streamability.py` 会把同一批文件跑过两边的实现，任何分歧都会让测试失败。目录任务不做逐文件询问，`--no-check-stream` 可整体关闭。
 
 ### 2. 在线播放 (Web)
 
@@ -93,8 +104,10 @@ npm start        # 运行已构建的应用
 - **云端库**：先在「云端配置」中新建一套 AList / OpenList 账号与独立加密密码，再回「云端库」浏览、播放与上传。
 - **不想有服务器**：在「设置 → 内置服务器」里选 AList 或 OpenList，应用会从 GitHub 下载对应平台的程序包并在本机启动 —— 只监听 `127.0.0.1`，数据在用户目录的 `embedded/` 下，端口、管理员账号与挂载目录都能在设置卡片里的「后端管理 / 账号密码 / 存储管理」弹窗中改。
 - **本地库**：选一次目录并用**本地密码**解锁，之后直接读写磁盘上的 `.ske` 与普通文件；本地密码与云端配置互不相干。
-- **加密工作台**：把本地文件或整个文件夹加密到目标目录，任务队列实时显示进度。
+- **加密工作台**：把本地文件或整个文件夹加密到目标目录，任务队列实时显示进度。单个文件还可以**自定义封面**：默认是自动抽取视频 30% 处的画面，也可以点「选择封面」指定任意一张图片，它会被缩放为 512px 的 JPEG 存进容器的预览信封——三个客户端都会显示这张图，容器格式没有任何变化。
 - **传输**：下载解密、上传加密都在后台队列里跑（默认 2 并发）。开启「关闭窗口时留在托盘」后，关窗不会中断进度。上传进度条分两段——文件先到 AList、再进它背后的存储，浅蓝是 AList 已收下的字节，深蓝是它报告已写入云端的字节（取自服务端自己的上传任务），所以限速的服务器看到的是慢慢爬的深蓝，而不是停在 50% 的进度条。已结束的传输会写进本地历史（最近 300 条），重启后仍在「传输 → 已完成」里；进程退出时还在跑的任务不会留下记录。
+
+- **流式播放检查**：上传和本地加密前都会先探测视频能否直接在线播放。判据是播放端 Chromium 的实际解码能力，不是猜的——`scripts/probe-codecs.cjs` 用 Electron 自己的 `canPlayType` 测出矩阵（MP4 支持 H.264/HEVC/AV1/VP9，WebM 支持 VP8/VP9/AV1，音频支持 AAC/MP3/Opus，AC-3 与 MPEG-2 不支持），`verify-seek-judgement.cjs` 在限速的 Range 端点上实测不同关键帧间隔的起播与拖动代价。检查分四类：容器与编码是否可解码、是否为**分片 MP4**（`moof` 反复出现，浏览器根本读不出元数据）、关键帧间隔是否过长、索引是否在文件开头。不满足的文件会在确认框里逐条列出原因并区分「完全放不了」与「能放但拖动慢」，上传时可勾选转码修复；分片 MP4 只需重封装（`-c copy`，秒级），不会重编码。原文件永不修改。
 
 两个文件库都支持**多选模式**：点工具栏「多选」后，点击条目即勾选（按住 `Shift` 可连选一段），顶部操作条提供全选、取消选择、批量下载与批量删除；再点「完成」或按 `Esc` 退出。右键已选条目同样可以批量操作。
 
@@ -162,6 +175,31 @@ cd ske_android
 - **启动锁**：密码以 `scrypt`（每次安装独立 salt）保存；TOTP 密钥改用 `safeStorage`（Windows DPAPI / macOS Keychain / libsecret）密封，因为「任一通过」意味着在校验验证码时还拿不到密码。
 - **缓存**：缩略图会把容器里那枚 512px 加密预览按媒体密码派生的密钥重新加密后落盘，可设容量上限并按最久未用淘汰；解密块与签名下载地址只留在内存，退出即释放。
 - **后端**：AList 与 OpenList 共用同一套请求层，OpenList 只补上 `/api/fs/multipart/*` 分片上传（init → 分块 → complete），大文件走它；服务端不支持时自动退回单次上传。
+
+---
+
+## 🧪 验证
+
+```bash
+cd ske_desktop
+npm run verify:all              # 16 个套件，约 45 秒
+npm run verify:all:electron     # 再加上需要窗口的 5 个，约 60 秒
+npm run verify:all -- --filter stream   # 只跑名字匹配的
+
+cd ..
+.venv/Scripts/python -m pytest tests -q  # Python 侧
+python scripts/check_i18n.py            # CLI/GUI 文案对齐
+```
+
+`verify:all` 是唯一需要记住的命令。各套件单独保留是因为它们覆盖不同子系统、失败时给出的细节也不同，但逐个记 20 个脚本没有必要——没人会跑的测试等于没有测试。
+
+需要真实容器的那项单独跑（要传三个参数，无法无人值守）：
+
+```bash
+npm run verify:container -- path/to/file.ske "password" path/to/original.mp4
+```
+
+它校验解密范围与原文件逐字节一致、本地 HTTP 端点的 200/206/HEAD/416 与 token 门禁。夹具套件（`verify:upload`、`verify:upload-transcode`）证明读写双方互相一致，而双方可以用同样的方式一起错——这项拿容器和它来源的明文对比，是唯一能抓到那种错的办法。
 
 ---
 
