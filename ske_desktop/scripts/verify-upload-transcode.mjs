@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { UploadQueue } from '../src/main/uploads.js'
 import { inspectVideo } from '../src/main/streamability.js'
 import { deriveNameKey } from '../src/main/ske-names.js'
-import { readThumbnail } from '../src/main/ske-format.js'
+import { readMeta, readThumbnail } from '../src/main/ske-format.js'
 import { resolveTools } from '../src/main/thumbnails.js'
 
 const run = promisify(execFile)
@@ -217,6 +217,13 @@ try {
     const thumb = await readThumbnail(fileSource(containerPath), password)
     check('  容器里仍有预览图', Buffer.isBuffer(thumb) && thumb.length > 0,
       `${thumb?.length ?? 0} bytes`)
+
+    // The temporary transcode is `<job>.mp4`; the container must still name
+    // the user's file, otherwise a decrypt hands back the job id.
+    const meta = await readMeta(fileSource(containerPath), password)
+    check('  元数据保留转码后的原文件名', meta?.name === 'movie.mp4', meta?.name)
+    check('  元数据标记为 MP4', meta?.mime === 'video/mp4', meta?.mime)
+    check('  元数据记录转码后的明文大小', Number(meta?.size) > 0, `${meta?.size}`)
   }
 
   // --- 2. transcode: 'off' ----------------------------------------------
@@ -229,6 +236,10 @@ try {
 
     const containerPath = path.join(tmp, 'off.ske')
     await fsp.writeFile(containerPath, uploaded[0].bytes)
+    const meta = await readMeta(fileSource(containerPath), password)
+    check('  未转码时元数据保留原文件名', meta?.name === 'movie.mkv', meta?.name)
+    check('  未转码时元数据类型仍是源容器',
+      String(meta?.mime || '').startsWith('video/'), meta?.mime)
     const plainPath = path.join(tmp, 'off-plain.bin')
     const plain = await pythonDecrypt(containerPath, plainPath)
     if (plain) {

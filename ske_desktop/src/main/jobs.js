@@ -12,6 +12,7 @@ import fsp from 'node:fs/promises'
 import { t } from './i18n.js'
 import path from 'node:path'
 import { encryptName } from './ske-names.js'
+import { mimeFor } from './media-router.js'
 import { encryptFile } from './ske-writer.js'
 import { inspectVideo, isVideoFile } from './streamability.js'
 import { makeThumbnail } from './thumbnails.js'
@@ -590,11 +591,23 @@ export class JobQueue {
           ? await makeThumbnail(sourcePath, { coverPath: coverForFile })
           : null
 
+        // The container must name the user's file, not the temporary re-encode:
+        // the temp is `.ske-transcode-<job>-<base>.mp4`, and storing that would
+        // make every transcoded container look like a crash dump. The MIME
+        // follows the bytes actually written, so the original extension can stay
+        // while the container remains playable.
+        const transcoded = sourcePath !== file.src
+        const plainName = path.basename(file.src)
         await encryptFile({
           src: sourcePath,
           dst: file.dst,
           password: job.password,
           thumbnail,
+          meta: {
+            name: plainName,
+            mime: transcoded ? 'video/mp4' : mimeFor(plainName),
+            size: sourceSize,
+          },
           signal: controller.signal,
           onProgress: (processed) => {
             job.doneBytes = job.baseBytes + processed

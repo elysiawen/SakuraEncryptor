@@ -1276,6 +1276,9 @@ export class WebdavGateway {
         dst: write.absolute,
         password: this.localLibrary.password,
         thumbnail,
+        // `plain` is a spool under a random hex name; the container has to keep
+        // the name the client asked for.
+        meta: { name: target.name, mime: mimeFor(target.name), size: plainSize },
       })
       // Whatever was warm for this share described the old contents.
       this.#dropSessions({ account: account.id, lib: LIB_LOCAL })
@@ -1302,6 +1305,7 @@ export class WebdavGateway {
         dst: container,
         password: session.skePassword,
         thumbnail,
+        meta: { name: target.name, mime: mimeFor(target.name), size: plainSize },
       })
       const stored = await this.cloud.storeContainer(session.id, target.relPath, container, {
         plainSize,

@@ -20,6 +20,7 @@ import process from 'node:process'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { JobQueue } from '../src/main/jobs.js'
+import { readMeta } from '../src/main/ske-format.js'
 import { inspectVideo } from '../src/main/streamability.js'
 import { resolveTools } from '../src/main/thumbnails.js'
 
@@ -52,6 +53,22 @@ async function waitFor(queue, id, done, timeoutMs = 90000) {
 /** Wait until the scan has finished, whatever it concluded. */
 const settled = (job) => ['ready', 'blocked', 'failed', 'cancelled'].includes(job.status)
 const finished = (job) => ['done', 'failed', 'cancelled'].includes(job.status)
+
+/** Minimal random-access source for the metadata reader. */
+function fileSource(filePath) {
+  return {
+    async read(offset, length) {
+      const handle = await fsp.open(filePath, 'r')
+      try {
+        const buffer = Buffer.alloc(length)
+        const { bytesRead } = await handle.read(buffer, 0, length, offset)
+        return buffer.subarray(0, bytesRead)
+      } finally {
+        await handle.close()
+      }
+    },
+  }
+}
 
 /**
  * Decrypt a container with the Python reference implementation.
@@ -236,6 +253,12 @@ try {
 
     const containers = (await fsp.readdir(fragDest)).filter((name) => name.endsWith('.ske'))
     check('  产出了容器', containers.length === 1, containers.join(','))
+
+    // The re-encode lives under `.ske-transcode-…`; the container must still
+    // carry the user's file name, or decrypting it yields the temp name.
+    const meta = await readMeta(fileSource(path.join(fragDest, containers[0])), 'pw')
+    check('  元数据保留原文件名', meta?.name === 'frag.mp4', meta?.name)
+    check('  元数据标记为 MP4', meta?.mime === 'video/mp4', meta?.mime)
 
     const leftovers = (await fsp.readdir(tmp)).filter((name) => name.startsWith('.ske-transcode-'))
     check('  临时文件已清理', leftovers.length === 0, leftovers.join(','))

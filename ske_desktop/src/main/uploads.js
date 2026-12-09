@@ -27,6 +27,7 @@ import { t } from './i18n.js'
 import os from 'node:os'
 import path from 'node:path'
 import { MULTIPART_MIN_BYTES } from './remote-client.js'
+import { mimeFor } from './media-router.js'
 import { encryptName } from './ske-names.js'
 import { encryptFile } from './ske-writer.js'
 import { inspectVideo, isVideoFile } from './streamability.js'
@@ -726,6 +727,9 @@ export class UploadQueue {
 
       if (job.encrypt) {
         job.phase = 'encrypting'
+        // Keep the plaintext name for the container metadata: `uploadName` is
+        // about to become the stored ciphertext token.
+        const plainName = uploadName
         uploadName = `${encryptName(uploadName, target.nameKey)}.ske`
         await fsp.mkdir(this.tempDir, { recursive: true })
         temp = path.join(this.tempDir, `${job.id}.ske`)
@@ -739,6 +743,13 @@ export class UploadQueue {
           dst: temp,
           password: target.password,
           thumbnail,
+          // The source may be a transcoded `<job>.mp4`; the container should
+          // still carry the name the user recognised when queueing the upload.
+          meta: {
+            name: plainName,
+            mime: mimeFor(plainName),
+            size: uploadStat.size,
+          },
           signal: controller.signal,
           onProgress: (processed) => {
             job.encryptRatio = Math.min(1, processed / Math.max(1, uploadStat.size))
