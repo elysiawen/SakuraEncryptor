@@ -22,6 +22,7 @@ from ske_cli.crypto import (
     TAG_SIZE,
     derive_key,
     decrypt_file,
+    decrypt_thumbnail,
     decrypt_name,
     encrypt_file,
     encrypt_name,
@@ -197,7 +198,38 @@ def _walk_and_encrypt(
         dirs.sort()
 
 
-def _walk_and_decrypt(src_dir: Path, dst_dir: Path, password: str) -> None:
+def _export_cover(ske_path: Path, plain_path: Path, password: str) -> None:
+    """Save the container's preview beside the decrypted file, if it has one.
+
+    Most containers do carry one — the gallery needs it — so the interesting
+    case is not "no cover" but "already there": a folder can hold `a.mp4` and
+    `a.mkv`, both wanting `a.jpg`, so the second becomes `a (2).jpg` rather than
+    silently replacing the first.
+    """
+    try:
+        data = decrypt_thumbnail(ske_path, password)
+    except Exception as exc:  # noqa: BLE001 - a bad preview is not a bad file
+        click.echo(t("cli.cover_failed", error=exc), err=True)
+        return
+    if not data:
+        return
+
+    suffix = ".png" if data[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+    target = plain_path.with_name(plain_path.stem + suffix)
+    counter = 2
+    while target.exists():
+        target = plain_path.with_name(f"{plain_path.stem} ({counter}){suffix}")
+        counter += 1
+    try:
+        target.write_bytes(data)
+        click.echo(t("cli.cover_saved", name=target.name))
+    except OSError as exc:
+        click.echo(t("cli.cover_failed", error=exc), err=True)
+
+
+def _walk_and_decrypt(
+    src_dir: Path, dst_dir: Path, password: str, export_cover: bool = False
+) -> None:
     """Recursively decrypt a directory tree."""
     key = derive_key(password, NAME_SALT)
 
@@ -244,6 +276,8 @@ def _walk_and_decrypt(src_dir: Path, dst_dir: Path, password: str) -> None:
                 if dst_file.exists():
                     dst_file.unlink()
                 continue
+            if export_cover:
+                _export_cover(src_file, dst_file, password)
 
         dirs.sort()
 
@@ -364,7 +398,14 @@ def _build_cli() -> click.Group:
     @click.option("-i", "--input", "src", required=True, type=click.Path(exists=True), cls=_LocalizedOption, help=t("cli.input_decrypt"))
     @click.option("-o", "--output", "dst", required=True, type=click.Path(), cls=_LocalizedOption, help=t("cli.output_decrypt"))
     @click.option("-p", "--password", required=True, prompt=t("cli.prompt_password"), hide_input=True, cls=_LocalizedOption, help=t("cli.password_decrypt"))
-    def decrypt(src: str, dst: str, password: str) -> None:
+    @click.option(
+        "--cover/--no-cover",
+        "export_cover",
+        default=False,
+        cls=_LocalizedOption,
+        help=t("cli.cover_help"),
+    )
+    def decrypt(src: str, dst: str, password: str, export_cover: bool) -> None:
         src_path = Path(src).resolve()
         dst_path = Path(dst).resolve()
 
@@ -379,11 +420,13 @@ def _build_cli() -> click.Group:
                 dst_file = dst_path / dec_fname
                 click.echo(t("cli.decrypting_to", src=src_path.name, dst=dst_file))
                 decrypt_file(src_path, dst_file, password)
+                if export_cover:
+                    _export_cover(src_path, dst_file, password)
             except Exception as exc:
                 click.echo(t("cli.error", message=exc), err=True)
                 sys.exit(1)
         else:
-            _walk_and_decrypt(src_path, dst_path, password)
+            _walk_and_decrypt(src_path, dst_path, password, export_cover)
         click.echo(t("cli.done"))
 
     return main

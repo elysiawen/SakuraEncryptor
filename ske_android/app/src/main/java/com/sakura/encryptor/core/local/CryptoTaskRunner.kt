@@ -36,11 +36,19 @@ class CryptoTaskRunner(private val context: Context) {
             get() = if (bytesTotal <= 0) 0f else (bytesDone.toFloat() / bytesTotal).coerceIn(0f, 1f)
     }
 
-    /** Encrypt each of [uris] into [outputTree]; returns the created documents. */
+    /**
+     * Encrypt each of [uris] into [outputTree]; returns the created documents.
+     *
+     * @param covers a cover picture per source, already copied into the cache by
+     *   the caller — SAF gives no stable path, so the copy has to happen while
+     *   the picker's permission is still live. A source with no entry gets the
+     *   automatic frame.
+     */
     suspend fun encrypt(
         uris: List<Uri>,
         outputTree: Uri,
         password: String,
+        covers: Map<Uri, File> = emptyMap(),
         onProgress: (Progress) -> Unit,
     ): List<Uri> = withContext(Dispatchers.IO) {
         val nameKey = SkeCrypto.deriveNameKey(password)
@@ -57,9 +65,13 @@ class CryptoTaskRunner(private val context: Context) {
                 // Every container carries a preview envelope. Generation lives here rather than in
                 // SkeFileCipher so the crypto layer stays free of Android
                 // framework types (and unit-testable on the JVM).
-                val preview = runCatching {
-                    ThumbnailGenerator.generate(tempPlain, queryMimeType(uri))
-                }.getOrNull()
+                //
+                // A chosen cover wins over the sampled frame. Falling back on
+                // failure matters: a cover the decoder refuses must not cost the
+                // user their encryption.
+                val preview = covers[uri]
+                    ?.let { cover -> runCatching { ThumbnailGenerator.fromCover(cover) }.getOrNull() }
+                    ?: runCatching { ThumbnailGenerator.generate(tempPlain, queryMimeType(uri)) }.getOrNull()
                 SkeFileCipher.encryptFile(tempPlain, tempEncrypted, password, preview) { done, total ->
                     onProgress(Progress(displayName, index + 1, uris.size, done, total))
                 }

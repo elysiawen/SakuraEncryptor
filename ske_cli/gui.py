@@ -25,6 +25,7 @@ from ske_cli.crypto import (
     NAME_SALT,
     derive_key,
     decrypt_file,
+    decrypt_thumbnail,
     decrypt_name,
     encrypt_file,
     encrypt_name,
@@ -972,6 +973,27 @@ class SkeGui(TkinterDnD.Tk):
             "gui.decrypt_hint",
         ).pack(anchor="w", pady=(6, 0))
 
+        # A container can carry a preview image — the one the gallery shows.
+        # Decryption used to drop it silently, which loses the only picture of a
+        # video whose original thumbnail the source never had. Off by default:
+        # writing extra files next to the output is a surprise unless asked for.
+        cover_row = ttk.Frame(card, style="Inner.TFrame")
+        cover_row.pack(fill="x", pady=(8, 0))
+        self.export_cover_var = tk.BooleanVar(value=False)
+        self._bind_text(
+            ttk.Checkbutton(
+                cover_row,
+                variable=self.export_cover_var,
+                style="Card.TCheckbutton",
+                command=self._on_export_cover_toggle,
+            ),
+            "gui.export_cover",
+        ).pack(side="left")
+        self._bind_text(
+            ttk.Label(cover_row, style="CardDim.TLabel", font=FONT_SMALL),
+            "gui.export_cover_hint",
+        ).pack(side="left", padx=(8, 0))
+
         actions = ttk.Frame(self.decrypt_page)
         actions.pack(fill="x", pady=(2, 6))
         self.btn_decrypt = self._bind_text(
@@ -1643,6 +1665,7 @@ class SkeGui(TkinterDnD.Tk):
         dst = Path(self.dec_dst_var.get())
         password = self.pw_var.get()
         key = derive_key(password, NAME_SALT)
+        export_cover = self.export_cover_var.get()
 
         # Count files and folders
         all_items = []
@@ -1691,6 +1714,13 @@ class SkeGui(TkinterDnD.Tk):
                     dst_file = dec_dir / dec_fname
                     decrypt_file(item, dst_file, password)
                     msg = t("gui.item_file", name=dec_fname)
+
+                    # The preview is optional and its absence is normal, so a
+                    # failure here is reported but never fails the file.
+                    if export_cover:
+                        cover_msg = self._write_cover(item, dst_file, password)
+                        if cover_msg:
+                            msg = f"{msg} · {cover_msg}"
                 else:
                     msg = t("gui.item_dir_decrypted")
 
@@ -1713,6 +1743,39 @@ class SkeGui(TkinterDnD.Tk):
             self._log(t("gui.decrypt_done", ok=done - errors, errors=errors), "info"),
             self._set_busy(False),
         ))
+
+    def _on_export_cover_toggle(self) -> None:
+        """Remember the choice, so the next visit to the page keeps it."""
+        self._export_cover_default = self.export_cover_var.get()
+
+    def _write_cover(self, ske_path: Path, plain_path: Path, password: str) -> str:
+        """Save the container's preview next to the decrypted file.
+
+        Returns a short status for the log, or "" when there was nothing to do.
+        The extension comes from the payload itself rather than a guess: the
+        preview is always a JPEG, but sniffing it keeps this honest if that ever
+        changes.
+        """
+        try:
+            data = decrypt_thumbnail(ske_path, password)
+        except Exception as exc:  # noqa: BLE001 - a bad preview is not a bad file
+            return t("gui.cover_failed", error=exc)
+        if not data:
+            return ""
+
+        suffix = ".png" if data[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+        target = plain_path.with_name(plain_path.stem + suffix)
+        # Never overwrite: a folder can hold `a.mp4` and `a.mkv`, and both would
+        # want `a.jpg`. The second one becomes `a (2).jpg` instead.
+        counter = 2
+        while target.exists():
+            target = plain_path.with_name(f"{plain_path.stem} ({counter}){suffix}")
+            counter += 1
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            return t("gui.cover_failed", error=exc)
+        return t("gui.cover_saved", name=target.name)
 
     # ── Text Converter Logic ────────────────────────────────────
     def _text_encrypt(self):

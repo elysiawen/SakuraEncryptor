@@ -46,6 +46,47 @@ object ThumbnailGenerator {
         return preview
     }
 
+    /**
+     * Turn a user-chosen picture into a preview payload.
+     *
+     * A custom cover is a deliberate choice, so two of the automatic rules do not
+     * apply: a picture already smaller than the limit is still worth storing (the
+     * user picked *this* image, and silently discarding it would look like the
+     * picker did nothing), and the quarter-of-the-source rule is about the cost of
+     * a *sampled* frame, not about a cover the user asked for.
+     *
+     * The size limit and the minimum-bytes floor stay: those protect the format,
+     * not the file-size budget.
+     *
+     * @param cover a readable copy of the chosen image. SAF gives no stable path,
+     *   so the caller copies it into the cache first.
+     */
+    fun fromCover(cover: File): ByteArray? {
+        if (!cover.isFile || cover.length() <= 0) return null
+        val decoded = runCatching { decodeForPreview(cover) }.getOrNull() ?: return null
+        val preview = runCatching { compressToPreview(decoded) }.getOrNull()
+        if (!decoded.isRecycled) decoded.recycle()
+        if (preview == null || preview.size < SkeFormat.THUMB_MIN_BYTES) return null
+        return preview
+    }
+
+    /**
+     * Decode any picture the platform can read, at roughly twice the preview size.
+     *
+     * Animated GIF and HEIF are left to the platform decoder; if it refuses, the
+     * cover is simply not applied and the automatic frame is used instead.
+     */
+    private fun decodeForPreview(src: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(src.absolutePath, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+
+        val options = BitmapFactory.Options()
+        if (width > 0 && height > 0) options.inSampleSize = sampleSizeFor(width, height)
+        return BitmapFactory.decodeFile(src.absolutePath, options)
+    }
+
     private fun isVideo(src: File, mimeType: String?): Boolean {
         // A definitive provider type wins: it knows a `.ts` video from a `.ts`
         // TypeScript source, and a video with no usable extension at all.

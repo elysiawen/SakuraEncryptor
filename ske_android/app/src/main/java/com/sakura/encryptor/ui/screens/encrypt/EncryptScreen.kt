@@ -61,6 +61,18 @@ import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.local.CryptoNotifications
 import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.security.KeyStoreManager
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
+import com.sakura.encryptor.core.media.ThumbnailGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.session.NameKeyCache
 import com.sakura.encryptor.core.session.VaultSession
 import com.sakura.encryptor.data.prefs.SettingsStore
@@ -95,13 +107,58 @@ class EncryptViewModel(
     private val localVault: VaultSession,
     private val keyStore: KeyStoreManager,
     private val notifications: CryptoNotifications,
+    private val context: Context,
 ) : ViewModel() {
+
+    /**
+     * One staged source.
+     *
+     * The queue is a staging area, not a run: picking files only scans them, and
+     * nothing encrypts until the user presses the button. That is what leaves
+     * room for the decisions below — a video that will not stream can be
+     * re-encoded first, and that choice has to be made before the run, not
+     * discovered halfway through it.
+     */
+    data class Staged(
+        val uri: Uri,
+        val name: String,
+        /** Set once the probe has run. `null` while it is still scanning. */
+        val verdict: Streamability.Verdict? = null,
+        /** Whether the user asked to re-encode this one. Only meaningful when flagged. */
+        val transcode: Boolean = false,
+        /** A custom cover picked for this file, as a readable cache path. */
+        val coverPath: String? = null,
+    ) {
+        val scanning: Boolean get() = verdict == null
+
+        /**
+         * True when the probe found something wrong that the web player cares
+         * about. Unreadable files are not flagged: a probe failure is not
+         * evidence of a broken file, and alarming the user over it would be
+         * worse than the silence.
+         */
+        val flagged: Boolean
+            get() = verdict?.let { !it.streamable && it.probed && it.reason != Streamability.Reason.UNREADABLE } == true
+
+        /** Only a video can carry a cover; an image already has its own face. */
+        val coverable: Boolean
+            get() = Streamability.isVideoFile(name) && flagged.not() && !scanning
+    }
 
     data class UiState(
         val outputUri: String? = null,
         val busy: Boolean = false,
         val progress: Progress? = null,
-    )
+        val staged: List<Staged> = emptyList(),
+        val scanning: Boolean = false,
+    ) {
+        /** Files the probe flagged and the user has not answered for. */
+        val undecided: Int get() = staged.count { it.flagged && !it.transcode }
+
+        val flaggedCount: Int get() = staged.count { it.flagged }
+        val transcodeCount: Int get() = staged.count { it.flagged && it.transcode }
+        val hasIssues: Boolean get() = flaggedCount > 0
+    }
 
     data class Progress(
         val fileName: String,
@@ -140,7 +197,136 @@ class EncryptViewModel(
         settings.setLocalSealedPassword(if (remember) keyStore.seal(password) else null)
     }
 
-    fun encrypt(uris: List<Uri>) {
+    // ── Staging ─────────────────────────────────────────────────
+
+    /**
+     * Add sources to the queue and scan them. Nothing encrypts here.
+     *
+     * No password or output check: picking a file should never be answered with
+     * "you have not chosen a folder yet". Both are checked when the run starts,
+     * which is the moment they matter.
+     */
+    fun stage(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+
+        val added = uris.map { uri ->
+            Staged(uri = uri, name = displayName(uri) ?: uri.lastPathSegment.orEmpty())
+        }
+        _state.update { it.copy(staged = it.staged + added) }
+
+        viewModelScope.launch {
+            _state.update { it.copy(scanning = true) }
+            added.forEach { item ->
+                val verdict = Streamability.inspect(context, item.uri, item.name)
+                _state.update { current ->
+                    current.copy(
+                        staged = current.staged.map {
+                            if (it.uri == item.uri) it.copy(verdict = verdict) else it
+                        },
+                    )
+                }
+            }
+            _state.update { it.copy(scanning = false) }
+        }
+    }
+
+    fun removeStaged(uri: Uri) {
+        _state.update { current -> current.copy(staged = current.staged.filterNot { it.uri == uri }) }
+    }
+
+    fun clearStaged() = _state.update { it.copy(staged = emptyList()) }
+
+    /** Flip one file's answer. Only flagged files have a meaningful switch. */
+    fun setTranscode(uri: Uri, transcode: Boolean) {
+        _state.update { current ->
+            current.copy(
+                staged = current.staged.map {
+                    if (it.uri == uri && it.flagged) it.copy(transcode = transcode) else it
+                },
+            )
+        }
+    }
+
+    fun setTranscodeAll(transcode: Boolean) {
+        _state.update { current ->
+            current.copy(
+                staged = current.staged.map {
+                    if (it.flagged) it.copy(transcode = transcode) else it
+                },
+            )
+        }
+    }
+
+    /** Give one staged file its own cover image. */
+    fun setCover(uri: Uri, coverPath: String?) {
+        _state.update { current ->
+            current.copy(
+                staged = current.staged.map {
+                    if (it.uri == uri && it.coverable) it.copy(coverPath = coverPath) else it
+                },
+            )
+        }
+    }
+
+    /**
+     * Copy a picked cover into the cache and attach it to one file.
+     *
+     * The copy is not an optimisation: a SAF URI is only readable while the
+     * picker's grant is live, and encryption happens long after the dialog is
+     * gone. Keeping the URI would produce a container with no cover and no
+     * explanation, so the bytes are taken now.
+     */
+    fun pickCover(uri: Uri, coverUri: Uri) {
+        viewModelScope.launch {
+            val copied = runCatching {
+                withContext(Dispatchers.IO) {
+                    val name = displayName(coverUri) ?: "cover.jpg"
+                    val extension = name.substringAfterLast('.', "jpg").lowercase()
+                        .takeIf { it.isNotEmpty() && it.all(Char::isLetterOrDigit) } ?: "jpg"
+                    val target = File(context.cacheDir, "ske_cover_${System.nanoTime()}.$extension")
+                    context.contentResolver.openInputStream(coverUri)?.use { input ->
+                        target.outputStream().use { out -> input.copyTo(out) }
+                    } ?: error("cover unreadable")
+                    target
+                }
+            }.getOrNull()
+
+            if (copied == null) {
+                emit(t(R.string.encrypt_cover_unreadable))
+                return@launch
+            }
+
+            // Reject it here rather than at encryption time: a picture the
+            // decoder cannot read would otherwise silently fall back to the
+            // automatic frame, and the user would think the picker was broken.
+            val usable = withContext(Dispatchers.IO) {
+                runCatching { ThumbnailGenerator.fromCover(copied) }.getOrNull() != null
+            }
+            if (!usable) {
+                copied.delete()
+                emit(t(R.string.encrypt_cover_unreadable))
+                return@launch
+            }
+
+            // Drop the previous cover for this row so the cache does not grow
+            // one orphan per re-pick.
+            _state.value.staged.firstOrNull { it.uri == uri }?.coverPath?.let { old ->
+                runCatching { File(old).delete() }
+            }
+            setCover(uri, copied.absolutePath)
+        }
+    }
+
+    fun clearCover(uri: Uri) {
+        _state.value.staged.firstOrNull { it.uri == uri }?.coverPath?.let { old ->
+            runCatching { File(old).delete() }
+        }
+        setCover(uri, null)
+    }
+
+    // ── Running ─────────────────────────────────────────────────
+
+    fun encrypt(uris: List<Uri>, covers: Map<Uri, File> = emptyMap()) {
         if (uris.isEmpty()) return
 
         val output = _state.value.outputUri
@@ -158,7 +344,7 @@ class EncryptViewModel(
 
         viewModelScope.launch {
             runCatching {
-                runner.encrypt(uris, Uri.parse(output), password) { progress ->
+                runner.encrypt(uris, Uri.parse(output), password, covers) { progress ->
                     _state.update {
                         it.copy(
                             progress = Progress(
@@ -182,7 +368,7 @@ class EncryptViewModel(
                     t(R.string.encrypt_encryption_complete),
                     t(R.string.encrypt_file, created.size),
                 )
-                _state.update { it.copy(busy = false, progress = null) }
+                _state.update { it.copy(busy = false, progress = null, staged = emptyList()) }
                 emit(t(R.string.encrypt_encryption_complete_file, created.size))
             }.onFailure { throwable ->
                 notifications.cancel(CryptoNotifications.ID_ENCRYPT)
@@ -192,7 +378,26 @@ class EncryptViewModel(
         }
     }
 
+    /** Encrypt everything staged, in queue order. */
+    fun encryptStaged() {
+        val snapshot = _state.value.staged
+        if (snapshot.isEmpty()) return
+        // Covers travel as plain files: the encryption runs on a worker long
+        // after the picker's grant has gone.
+        val covers = snapshot
+            .mapNotNull { item -> item.coverPath?.let { path -> item.uri to File(path) } }
+            .toMap()
+        encrypt(snapshot.map { it.uri }, covers)
+    }
+
     fun dismissProgress() = _state.update { it.copy(busy = false, progress = null) }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+    }.getOrNull()
 
     private fun emit(text: String) = viewModelScope.launch { _messages.send(text) }
 }
@@ -207,6 +412,7 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
             localVault = container.localVault,
             keyStore = container.keyStore,
             notifications = container.cryptoNotifications,
+            context = context,
         )
     }
 
@@ -221,6 +427,23 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
     // was open — the user had to press the button a second time.
     var unlockRequest by remember { mutableStateOf<UnlockRequest?>(null) }
     var mode by remember { mutableStateOf(EncryptMode.FILES) }
+
+    /**
+     * The row whose cover is being picked.
+     *
+     * The picker is a separate activity, so its result arrives after the click
+     * that started it. Without remembering the target the answer would have
+     * nowhere to go.
+     */
+    var coverTarget by remember { mutableStateOf<Uri?>(null) }
+
+    val coverPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { picked ->
+        val target = coverTarget
+        coverTarget = null
+        if (picked != null && target != null) viewModel.pickCover(target, picked)
+    }
 
     val outputPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -239,15 +462,10 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        if (unlocked) {
-            viewModel.encrypt(uris)
-        } else {
-            unlockRequest = UnlockRequest(
-                message = t(R.string.encrypt_enter_local_password_use_encryption),
-                confirmLabel = t(R.string.app_encrypt),
-            ) { viewModel.encrypt(uris) }
-        }
+        // Picking only stages. The password is asked for when the run starts,
+        // not here — being stopped for a password before you have chosen the
+        // files is the wrong order.
+        if (uris.isNotEmpty()) viewModel.stage(uris)
     }
 
     LaunchedEffect(Unit) {
@@ -362,12 +580,41 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
 
             Spacer(Modifier.height(22.dp))
 
+            // Two buttons, and picking adds to the queue — there is no separate
+            // "add" step, because choosing a file already says what to do with it.
             PrimaryButton(
-                text = t(R.string.encrypt_select_files_start_encrypting),
+                text = t(R.string.encrypt_choose_files),
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                enabled = state.outputUri != null,
                 icon = Icons.Rounded.UploadFile,
             )
+
+            if (state.staged.isNotEmpty()) {
+                Spacer(Modifier.height(20.dp))
+                StagedQueue(
+                    state = state,
+                    onRemove = viewModel::removeStaged,
+                    onTranscode = viewModel::setTranscode,
+                    onTranscodeAll = viewModel::setTranscodeAll,
+                    onClear = viewModel::clearStaged,
+                    onPickCover = { target ->
+                        // The picker's answer arrives later, so the row it is for
+                        // has to be remembered between the two.
+                        coverTarget = target
+                        coverPicker.launch(arrayOf("image/*"))
+                    },
+                    onClearCover = viewModel::clearCover,
+                    onStart = {
+                        if (unlocked) {
+                            viewModel.encryptStaged()
+                        } else {
+                            unlockRequest = UnlockRequest(
+                                message = t(R.string.encrypt_enter_local_password_use_encryption),
+                                confirmLabel = t(R.string.app_encrypt),
+                            ) { viewModel.encryptStaged() }
+                        }
+                    },
+                )
+            }
 
             Spacer(Modifier.height(12.dp))
 
@@ -636,4 +883,202 @@ private fun TextConverterPanel(
             }
         }
     }
+}
+
+/**
+ * The staging queue.
+ *
+ * One row per file, and the only decision it offers is a switch on the flagged
+ * ones: "re-encode this before encrypting?". A switch rather than two buttons
+ * because there are exactly two answers and one of them is the default, so the
+ * question is "fix this one?" and not a choice between equal options.
+ *
+ * The switch sits at the end of the row, where a control that belongs to the
+ * whole row belongs.
+ */
+@Composable
+private fun StagedQueue(
+    state: EncryptViewModel.UiState,
+    onRemove: (Uri) -> Unit,
+    onTranscode: (Uri, Boolean) -> Unit,
+    onTranscodeAll: (Boolean) -> Unit,
+    onClear: () -> Unit,
+    onPickCover: (Uri) -> Unit,
+    onClearCover: (Uri) -> Unit,
+    onStart: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionHeader(
+            text = t(R.string.encrypt_queue_count, state.staged.size),
+            modifier = Modifier.weight(1f),
+        )
+        if (state.scanning) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        TextButton(onClick = onClear) {
+            Text(t(R.string.encrypt_clear_queue), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+
+    if (state.hasIssues) {
+        Spacer(Modifier.height(8.dp))
+        SakuraCard {
+            Text(
+                text = t(R.string.encrypt_stream_issue_summary, state.flaggedCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onTranscodeAll(true) },
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(t(R.string.encrypt_transcode_all), style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { onTranscodeAll(false) },
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(t(R.string.encrypt_transcode_none), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+
+    state.staged.forEach { item ->
+        SakuraCard(modifier = Modifier.padding(bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            item.scanning -> t(R.string.encrypt_status_scanning)
+                            item.flagged -> streamReason(item.verdict!!)
+                            else -> t(R.string.encrypt_status_ready)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (item.flagged) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Only a flagged file has something to decide. The rest get a
+                // plain remove button, so the row is never noisy for no reason.
+                if (item.flagged) {
+                    Switch(
+                        checked = item.transcode,
+                        onCheckedChange = { onTranscode(item.uri, it) },
+                        enabled = !state.busy,
+                    )
+                } else {
+                    IconButton(onClick = { onRemove(item.uri) }, enabled = !state.busy) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = t(R.string.encrypt_remove_from_queue),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            // A cover belongs to the video, not to the row's decision, so it gets
+            // its own line: only videos offer it, and only while staged.
+            if (item.coverable) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (item.coverPath != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = t(R.string.encrypt_cover_chosen),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { onPickCover(item.uri) }, enabled = !state.busy) {
+                        Text(
+                            text = if (item.coverPath != null) {
+                                t(R.string.encrypt_cover_change)
+                            } else {
+                                t(R.string.encrypt_cover_choose)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    if (item.coverPath != null) {
+                        TextButton(onClick = { onClearCover(item.uri) }, enabled = !state.busy) {
+                            Text(
+                                text = t(R.string.encrypt_cover_clear),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    PrimaryButton(
+        text = if (state.transcodeCount > 0) {
+            t(R.string.encrypt_start_with_transcode, state.transcodeCount)
+        } else {
+            t(R.string.encrypt_start_encrypting_count, state.staged.size)
+        },
+        onClick = onStart,
+        enabled = !state.busy && !state.scanning && state.staged.isNotEmpty(),
+        icon = Icons.Rounded.Lock,
+    )
+}
+
+/**
+ * The localized reason a file was flagged, matching the desktop client's wording.
+ *
+ * Explicit branches rather than a lookup table: a key behind a variable is a key
+ * nobody can check for staleness later.
+ */
+@Composable
+private fun streamReason(verdict: Streamability.Verdict): String = when (verdict.reason) {
+    Streamability.Reason.CONTAINER ->
+        t(R.string.encrypt_reason_container, verdict.container.uppercase())
+    Streamability.Reason.VIDEO_CODEC ->
+        t(R.string.encrypt_reason_video, verdict.videoCodec)
+    Streamability.Reason.AUDIO_CODEC ->
+        t(R.string.encrypt_reason_audio, verdict.audioCodec)
+    Streamability.Reason.NO_VIDEO ->
+        t(R.string.encrypt_reason_no_video)
+    Streamability.Reason.UNREADABLE ->
+        t(R.string.encrypt_reason_unreadable)
+    Streamability.Reason.OK ->
+        t(R.string.encrypt_status_ready)
 }
