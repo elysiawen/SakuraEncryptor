@@ -78,7 +78,7 @@ const password = 'writer-密码-001'
   const { filePath, data } = await makeSample(1024 * 1024, 'w-block.bin')
   const container = path.join(tmpDir, 'w-block.ske')
 
-  await encryptFile({ src: filePath, dst: container, password })
+  await encryptFile({ src: filePath, dst: container, password, meta: null })
   const stat = await fsp.stat(container)
 
   // 55 header + 22 options + 22 empty envelope + 1 block of (plain + 16 tag)
@@ -106,6 +106,7 @@ const password = 'writer-密码-001'
     dst: container,
     password,
     thumbnail,
+    meta: null,
     onProgress: (processed) => {
       progressCalls += 1
       lastProcessed = processed
@@ -136,12 +137,21 @@ const password = 'writer-密码-001'
   await fsp.writeFile(filePath, Buffer.alloc(0))
   const container = path.join(tmpDir, 'w-empty.ske')
 
-  await encryptFile({ src: filePath, dst: container, password })
+  await encryptFile({ src: filePath, dst: container, password, meta: null })
   const stat = await fsp.stat(container)
   assert('空容器为 99 字节', stat.size === 99, `${stat.size}`)
 
   const decoded = await pythonDecrypt(container, path.join(tmpDir, 'w-empty.out'), password)
   assert('空容器 Python 解出 0 字节', decoded.length === 0)
+
+  // And the default: an empty file still gets a metadata block, so the
+  // container is 99 + 21 + META_LEN with no body at all.
+  const withMeta = path.join(tmpDir, 'w-empty-meta.ske')
+  await encryptFile({ src: filePath, dst: withMeta, password })
+  const metaStat = await fsp.stat(withMeta)
+  assert('空容器带元数据仍可解', metaStat.size > 99, `${metaStat.size}`)
+  const metaDecoded = await pythonDecrypt(withMeta, path.join(tmpDir, 'w-empty-meta.out'), password)
+  assert('空容器带元数据 Python 解出 0 字节', metaDecoded.length === 0)
 }
 
 // --- case 4: cancellation leaves no container ----------------------------

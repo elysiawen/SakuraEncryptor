@@ -20,9 +20,12 @@ from ske_cli.crypto import (
     CHUNK_SIZE,
     NAME_SALT,
     TAG_SIZE,
+    default_meta,
     derive_key,
     decrypt_file,
     decrypt_thumbnail,
+    read_meta,
+    resolve_name,
     decrypt_name,
     encrypt_file,
     encrypt_name,
@@ -192,10 +195,24 @@ def _walk_and_encrypt(
                 "cli.encrypting",
                 path=src_file.relative_to(src_dir if not include_root else src_dir.parent),
             ))
-            encrypt_file(src_file, dst_file, password)
+            encrypt_file(src_file, dst_file, password, meta=default_meta(src_file))
 
         # Sort dirs in-place so walk order is deterministic
         dirs.sort()
+
+
+def _name_for(ske_path: Path, key: bytes, password: str) -> str:
+    """The original name, file name first and the stored copy as fallback.
+
+    Delegates to `crypto.resolve_name` so the CLI and the GUI agree — the same
+    container must not come back under two different names depending on which
+    tool opened it.
+    """
+    return resolve_name(
+        ske_path,
+        password,
+        t("cli.name_unrecoverable", name=ske_path.name),
+    )
 
 
 def _export_cover(ske_path: Path, plain_path: Path, password: str) -> None:
@@ -260,7 +277,7 @@ def _walk_and_decrypt(
             # Remove .ske extension, decrypt name
             enc_name_part = fname[: -len(SKE_EXT)]
             try:
-                dec_fname = decrypt_name(enc_name_part, key)
+                dec_fname = _name_for(src_file, key, password)
             except Exception:
                 click.echo(t("cli.skipping_bad_name", name=fname), err=True)
                 continue
@@ -371,7 +388,7 @@ def _build_cli() -> click.Group:
             dst_path.mkdir(parents=True, exist_ok=True)
             click.echo(t("cli.encrypting_to", src=src_path.name, dst=dst_file))
             try:
-                encrypt_file(src_path, dst_file, password, cover=cover)
+                encrypt_file(src_path, dst_file, password, cover=cover, meta=default_meta(src_path))
             except ValueError as exc:
                 click.echo(t("cli.error", message=exc), err=True)
                 sys.exit(1)
@@ -416,7 +433,7 @@ def _build_cli() -> click.Group:
             key = derive_key(password, NAME_SALT)
             enc_name_part = src_path.name[: -len(SKE_EXT)]
             try:
-                dec_fname = decrypt_name(enc_name_part, key)
+                dec_fname = _name_for(src_path, key, password)
                 dst_file = dst_path / dec_fname
                 click.echo(t("cli.decrypting_to", src=src_path.name, dst=dst_file))
                 decrypt_file(src_path, dst_file, password)

@@ -1,6 +1,7 @@
 package com.sakura.encryptor.ui.navigation
 
 import android.net.Uri
+import com.sakura.encryptor.core.player.MediaKind
 
 /** All navigation routes in one place. */
 object Routes {
@@ -50,21 +51,46 @@ object Routes {
     /** Folder the media came from — used to discover side-loaded subtitles. */
     const val PLAYER_ARG_DIR = "dir"
 
+    /**
+     * The media kind, when the caller knows better than the file name.
+     *
+     * A container whose name lost its extension still holds a video or an
+     * image, and the container itself says which. Without this the player would
+     * fall back to the name, decide "other", and open the video player for a
+     * picture.
+     */
+    const val PLAYER_ARG_KIND = "kind"
+
     const val PLAYER = "player?$PLAYER_ARG_URI={$PLAYER_ARG_URI}" +
         "&$PLAYER_ARG_NAME={$PLAYER_ARG_NAME}" +
         "&$PLAYER_ARG_SOURCE={$PLAYER_ARG_SOURCE}" +
-        "&$PLAYER_ARG_DIR={$PLAYER_ARG_DIR}"
+        "&$PLAYER_ARG_DIR={$PLAYER_ARG_DIR}" +
+        "&$PLAYER_ARG_KIND={$PLAYER_ARG_KIND}"
 
     fun player(
         uri: String,
         displayName: String,
         source: String,
         dir: String = "",
+        kind: String = "",
     ): String =
         "player?$PLAYER_ARG_URI=${Uri.encode(uri)}" +
             "&$PLAYER_ARG_NAME=${Uri.encode(displayName)}" +
             "&$PLAYER_ARG_SOURCE=${Uri.encode(source)}" +
-            "&$PLAYER_ARG_DIR=${Uri.encode(dir)}"
+            "&$PLAYER_ARG_DIR=${Uri.encode(dir)}" +
+            "&$PLAYER_ARG_KIND=${Uri.encode(kind)}"
+
+    /**
+     * Decode a [PLAYER_ARG_KIND] value into a [MediaKind], or null when absent.
+     *
+     * Null means "the caller did not say", which is different from a kind that
+     * turned out to be `OTHER`: the first falls back to the file name, the
+     * second is a real answer. An unreadable value is treated as absent rather
+     * than throwing out of the navigation graph.
+     */
+    fun parseKind(raw: String?): MediaKind? =
+        raw?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { MediaKind.valueOf(it) }.getOrNull() }
 
     /** The drawer destinations, in order. Encryption leads and is the start screen. */
     val mainDestinations = listOf(ENCRYPT, BROWSE, LOCAL, TRANSFERS, SETTINGS)

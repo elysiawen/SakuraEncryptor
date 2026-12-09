@@ -72,7 +72,21 @@ class CryptoTaskRunner(private val context: Context) {
                 val preview = covers[uri]
                     ?.let { cover -> runCatching { ThumbnailGenerator.fromCover(cover) }.getOrNull() }
                     ?: runCatching { ThumbnailGenerator.generate(tempPlain, queryMimeType(uri)) }.getOrNull()
-                SkeFileCipher.encryptFile(tempPlain, tempEncrypted, password, preview) { done, total ->
+                SkeFileCipher.encryptFile(
+                    tempPlain,
+                    tempEncrypted,
+                    password,
+                    preview,
+                    // Three fields, because each is something a damaged file name
+                    // destroys: the name, the media type (readers otherwise infer
+                    // it from the name, so a rename makes it unknowable), and the
+                    // plaintext size.
+                    meta = mapOf(
+                        "name" to displayName,
+                        "mime" to (queryMimeType(uri) ?: OCTET_STREAM),
+                        "size" to tempPlain.length().toString(),
+                    ),
+                ) { done, total ->
                     onProgress(Progress(displayName, index + 1, uris.size, done, total))
                 }
                 val outputName = SkeCrypto.encryptName(displayName, nameKey) + SkeFormat.SKE_EXT
@@ -106,7 +120,7 @@ class CryptoTaskRunner(private val context: Context) {
                 SkeFileCipher.decryptFile(tempEncrypted, tempPlain, password) { done, total ->
                     onProgress(Progress(rawName, index + 1, uris.size, done, total))
                 }
-                val outputName = plainNameOf(rawName, nameKey)
+                val outputName = plainNameOf(rawName, nameKey, tempEncrypted, password)
                 created += writeToTree(outputTree, outputName, OCTET_STREAM, tempPlain)
             } finally {
                 tempEncrypted.delete()
@@ -116,11 +130,41 @@ class CryptoTaskRunner(private val context: Context) {
         created
     }
 
-    /** Reverse the encrypted file name, falling back to the raw name. */
-    fun plainNameOf(encryptedName: String, nameKey: ByteArray): String {
+    /**
+     * Resolve the original name of a container, preferring the file name.
+     *
+     * The file name is the copy the user can see and the one that is normally
+     * intact, so it is tried first. The metadata block inside the container is
+     * the fallback for the damaged cases — a name truncated by a filesystem or
+     * rewritten by a storage service — where the name alone gives no answer.
+     *
+     * [container] is needed for the fallback; without it this behaves exactly
+     * like [plainNameOf].
+     */
+    fun plainNameOf(encryptedName: String, nameKey: ByteArray, container: File? = null, password: String? = null): String {
         if (!encryptedName.endsWith(SkeFormat.SKE_EXT, ignoreCase = true)) return encryptedName
         val withoutExtension = encryptedName.dropLast(SkeFormat.SKE_EXT.length)
-        return runCatching { SkeCrypto.decryptName(withoutExtension, nameKey) }.getOrDefault(withoutExtension)
+
+        // First choice: the encrypted name, which is what the user sees.
+        runCatching { SkeCrypto.decryptName(withoutExtension, nameKey) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+
+        // The name is unreadable. The copy inside the container is the only one
+        // left, and it survives exactly the damage that breaks a file name.
+        if (container != null && password != null) {
+            runCatching { SkeFileCipher.readMeta(container, password)["name"] }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                // Only the last path component: a hostile container could store
+                // a path, and honouring it would write outside the tree.
+                ?.let { return File(it).name }
+        }
+
+        // Neither copy works. Keep the encrypted stem rather than guessing: a
+        // file under the wrong name is worse than one that is obviously broken.
+        return withoutExtension
     }
 
     /** Encrypt a single local file into the app cache; used before uploading. */
@@ -135,7 +179,20 @@ class CryptoTaskRunner(private val context: Context) {
             val preview = runCatching {
                 ThumbnailGenerator.generate(tempPlain, queryMimeType(uri))
             }.getOrNull()
-            SkeFileCipher.encryptFile(tempPlain, tempEncrypted, password, preview) { done, total ->
+            SkeFileCipher.encryptFile(
+                tempPlain,
+                tempEncrypted,
+                password,
+                preview,
+                // This path puts the file into the vault, so it is exactly where
+                // the stored name matters most — and the type and size go with
+                // it for the same reason.
+                meta = mapOf(
+                    "name" to (queryDisplayName(uri) ?: tempPlain.name),
+                    "mime" to (queryMimeType(uri) ?: OCTET_STREAM),
+                    "size" to tempPlain.length().toString(),
+                ),
+            ) { done, total ->
                 onProgress?.invoke(done, total)
             }
             tempPlain.delete()

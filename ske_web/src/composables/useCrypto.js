@@ -44,6 +44,84 @@ const THUMB_NONCE_SIZE = 12
 const THUMB_LEN_SIZE = 5
 const THUMB_ENVELOPE_SIZE = THUMB_MAGIC.length + THUMB_NONCE_SIZE + THUMB_LEN_SIZE
 
+// Name metadata block, between the preview and the body:
+//   "SKEM" | NONCE(12) | LEN(5, BE) | CT(LEN)
+// Holds the original name, encrypted like the body. Absent entirely in
+// containers written before it existed, so readers peek for the magic where the
+// body would otherwise start rather than relying on a version byte.
+const META_MAGIC = new TextEncoder().encode('SKEM')
+const META_NONCE_SIZE = 12
+const META_LEN_SIZE = 5
+// Far past any honest name, small enough that a corrupted length cannot be used
+// to exhaust memory.
+const META_MAX_SIZE = 64 * 1024
+
+const HEADER_SIZE = AAD_PREFIX_SIZE + SHMAC_SIZE
+// The fixed part of a container: everything up to and including the preview's
+// own header. The metadata block starts right after THUMB_LEN bytes of preview.
+const PROBE_SIZE = HEADER_SIZE + OPTIONS_SIZE + THUMB_ENVELOPE_SIZE
+
+/** Read a big-endian unsigned integer, the inverse of `writeBigEndianInt`. */
+function readBigEndianInt(bytes, offset, size) {
+    let value = 0
+    for (let i = 0; i < size; i++) value = value * 256 + bytes[offset + i]
+    return value
+}
+
+/**
+ * Best-effort media type for a file name.
+ *
+ * The browser's `File.type` is usually right but is empty for formats it does
+ * not recognise, and it reflects the *name* anyway — which is exactly what a
+ * rename destroys. This table covers what the player can actually play; the
+ * generic fallback is honest rather than a guess at something specific.
+ */
+const MIME_BY_EXT = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mkv: 'video/x-matroska',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  avi: 'video/x-msvideo',
+  ts: 'video/mp2t',
+  flv: 'video/x-flv',
+  wmv: 'video/x-ms-wmv',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
+  '3gp': 'video/3gpp',
+  mp3: 'audio/mpeg',
+  flac: 'audio/flac',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  opus: 'audio/ogg',
+  wma: 'audio/x-ms-wma',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  heic: 'image/heif',
+}
+
+function guessMime(name = '') {
+  const clean = String(name).split('?')[0].split('#')[0]
+  const dot = clean.lastIndexOf('.')
+  const ext = dot >= 0 ? clean.slice(dot + 1).toLowerCase() : ''
+  return MIME_BY_EXT[ext] || 'application/octet-stream'
+}
+
+/** Serialise metadata to the block body. Sorted keys, matching the other clients. */
+function encodeMeta(meta) {
+    if (!meta || !Object.keys(meta).length) return new Uint8Array(0)
+    const ordered = {}
+    for (const key of Object.keys(meta).sort()) ordered[key] = meta[key]
+    return new TextEncoder().encode(JSON.stringify(ordered))
+}
+
 /** Big-endian fixed-width integer, matching Python's `int.to_bytes`. */
 function writeBigEndianInt(bytes, offset, value, size) {
     let remaining = value
@@ -252,6 +330,40 @@ export async function encryptFileContent(file, password) {
         THUMB_LEN_SIZE,
     )
 
+    // ── Name metadata ────────────────────────────────────────────────
+    // The original name, so a container whose file name was truncated or
+    // rewritten can still say what it holds. Encrypted with the same key and
+    // bound by the same AAD as the body. Absent metadata writes no block at
+    // all, which keeps the container byte-compatible with older readers.
+    // Three fields, because each is something a damaged file name destroys:
+    // the name, the media type (readers otherwise infer it from the name, so a
+    // rename makes it unknowable), and the plaintext size. `file.type` is the
+    // browser's own guess and is empty for anything it does not recognise, so
+    // the extension table is the fallback.
+    const metaBody = encodeMeta({
+      name: file.name,
+      mime: file.type || guessMime(file.name),
+      size: file.size,
+    })
+    const metaNonce = crypto.getRandomValues(new Uint8Array(META_NONCE_SIZE))
+    let metaBlock = new Uint8Array(0)
+    if (metaBody.length) {
+        const metaLenBytes = new Uint8Array(META_LEN_SIZE)
+        writeBigEndianInt(metaLenBytes, 0, metaBody.length + 16, META_LEN_SIZE)
+        const metaAad = concatBytes(aad, META_MAGIC, metaLenBytes)
+        const metaCiphertext = new Uint8Array(await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv: metaNonce, additionalData: metaAad },
+            key,
+            metaBody,
+        ))
+        metaBlock = concatBytes(
+            META_MAGIC,
+            metaNonce,
+            metaLenBytes,
+            metaCiphertext,
+        )
+    }
+
     // ── Body ─────────────────────────────────────────────────────────
     // Everything SHMAC covers is laid out in one buffer as it is produced:
     // the tag keys the container as a whole, so a storage server cannot
@@ -260,10 +372,10 @@ export async function encryptFileContent(file, password) {
     const bodySize = file.size + blockCount * 16
     const macInput = new Uint8Array(
         headerPrefix.length + OPTIONS_SIZE + THUMB_ENVELOPE_SIZE +
-            thumbCiphertext.length + bodySize,
+            thumbCiphertext.length + metaBlock.length + bodySize,
     )
     let at = 0
-    for (const part of [headerPrefix, options, envelope, thumbCiphertext]) {
+    for (const part of [headerPrefix, options, envelope, thumbCiphertext, metaBlock]) {
         macInput.set(part, at)
         at += part.length
     }
@@ -423,6 +535,82 @@ async function makeVideoPoster(file) {
 }
 
 // ── Base64Url helpers ──────────────────────────────────────────
+/**
+ * Read the name metadata out of a container, or `{}` when it has none.
+ *
+ * `blob` needs only the first `99 + THUMB_LEN + META_HEADER` bytes; a caller
+ * working from a remote file should slice that much rather than the whole thing.
+ * An empty result is normal: containers written before the block existed have
+ * no copy inside, and the caller falls back to the encrypted file name.
+ */
+export async function readMeta(blob, password) {
+    const head = new Uint8Array(await blob.slice(0, PROBE_SIZE).arrayBuffer())
+    if (head.length < PROBE_SIZE) return {}
+
+    const salt = head.subarray(FILE_MAGIC.length + FILE_VERSION.length, FILE_MAGIC.length + FILE_VERSION.length + SALT_SIZE)
+    const masterIvStart = AAD_PREFIX_SIZE - IV_SIZE
+    const iterations = readBigEndianInt(head, HEADER_SIZE + KEY_CHECK_SIZE, KDF_ITERATIONS_SIZE)
+    if (iterations < 1 || iterations > MAX_KDF_ITERATIONS) return {}
+
+    const thumbStart = HEADER_SIZE + OPTIONS_SIZE
+    const thumbLen = readBigEndianInt(head, thumbStart + THUMB_MAGIC.length + THUMB_NONCE_SIZE, THUMB_LEN_SIZE)
+
+    // The block starts right after the preview, so its position depends on
+    // THUMB_LEN — which is why it is a peek rather than a fixed offset.
+    const metaStart = PROBE_SIZE + thumbLen
+    const metaHead = new Uint8Array(
+        await blob.slice(metaStart, metaStart + META_MAGIC.length + META_NONCE_SIZE + META_LEN_SIZE).arrayBuffer(),
+    )
+    if (metaHead.length < META_MAGIC.length) return {}
+    for (let i = 0; i < META_MAGIC.length; i++) {
+        if (metaHead[i] !== META_MAGIC[i]) return {}
+    }
+    if (metaHead.length < META_MAGIC.length + META_NONCE_SIZE + META_LEN_SIZE) return {}
+
+    const nonce = metaHead.subarray(META_MAGIC.length, META_MAGIC.length + META_NONCE_SIZE)
+    const metaLen = readBigEndianInt(
+        metaHead,
+        META_MAGIC.length + META_NONCE_SIZE,
+        META_LEN_SIZE,
+    )
+    if (!metaLen || metaLen > META_MAX_SIZE) return {}
+
+    const ciphertext = new Uint8Array(
+        await blob.slice(metaStart + metaHead.length, metaStart + metaHead.length + metaLen).arrayBuffer(),
+    )
+    if (ciphertext.length !== metaLen) return {}
+
+    const key = await deriveFileKey(password, salt, iterations)
+
+    // The AAD is rebuilt from the raw header bytes plus the block's own length,
+    // exactly as the writer built it.
+    const headerPrefix = head.subarray(0, AAD_PREFIX_SIZE)
+    const options = head.subarray(HEADER_SIZE, HEADER_SIZE + OPTIONS_SIZE)
+    const metaLenBytes = new Uint8Array(META_LEN_SIZE)
+    writeBigEndianInt(metaLenBytes, 0, metaLen, META_LEN_SIZE)
+    const metaAad = concatBytes(headerPrefix, options, META_MAGIC, metaLenBytes)
+
+    let plain
+    try {
+        plain = new Uint8Array(await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: nonce, additionalData: metaAad },
+            key,
+            ciphertext,
+        ))
+    } catch {
+        // Wrong password or a damaged block. Neither is fatal to the file: the
+        // name has another copy, so report no metadata and let the caller use it.
+        return {}
+    }
+
+    try {
+        const parsed = JSON.parse(new TextDecoder().decode(plain))
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch {
+        return {}
+    }
+}
+
 export function base64UrlEncode(bytes) {
     let binary = ''
     for (const b of bytes) binary += String.fromCharCode(b)

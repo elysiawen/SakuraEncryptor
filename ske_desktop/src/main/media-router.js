@@ -27,6 +27,8 @@ import {
   geometry,
   looksLikeContainer,
   parsePrefix,
+  readMeta,
+  readMetaHeader,
   verifyKeyCheck,
   CHUNK_SIZE,
   ENC_BLOCK_SIZE,
@@ -83,6 +85,21 @@ export function mimeFor(name) {
   return MIME_BY_EXT[extensionOf(name)] || 'application/octet-stream'
 }
 
+/**
+ * The media kind a MIME type describes: `video`, `audio`, `image`, or `other`.
+ *
+ * The counterpart of `kindOf(name)` for callers that have a type but no usable
+ * name — which is the case whenever a container's file name has been damaged or
+ * stripped, since the type it stores outlives the name.
+ */
+export function kindOfMime(mime = '') {
+  const type = String(mime).toLowerCase()
+  if (type.startsWith('video/')) return 'video'
+  if (type.startsWith('audio/')) return 'audio'
+  if (type.startsWith('image/')) return 'image'
+  return 'other'
+}
+
 class MediaSession {
   constructor({ id, source, name, password, probe = null }) {
     this.id = id
@@ -103,7 +120,12 @@ class MediaSession {
   async init() {
     const probe = this.probe || (await this.source.read(0, PROBE_SIZE))
     this.probe = null
-    this.prefix = parsePrefix(probe)
+
+    // The metadata block is variable length and sits between the preview and
+    // the body, so the body offset cannot be computed from the fixed probe
+    // alone. Miss this and every read lands mid-block: the file plays as noise.
+    const meta = await readMetaHeader(this.source, probe)
+    this.prefix = parsePrefix(probe, meta ? meta.blockLen : 0)
 
     const key = deriveKey(this.password, this.prefix.salt, this.prefix.iterations)
     verifyKeyCheck(this.prefix, key)
@@ -113,7 +135,39 @@ class MediaSession {
     const { blocks, plainSize } = geometry(this.source.size, this.prefix.bodyOffset)
     this.blocks = blocks
     this.plainSize = plainSize
+
+    // A media type inferred from the name is only as good as the name. A
+    // container renamed to `BROKEN.ske` would otherwise be served as
+    // octet-stream and refuse to play, even though it says what it holds.
+    // The stored type is the fallback — read once here, because the HTTP layer
+    // needs it on the very first request.
+    if (this.mime === 'application/octet-stream') {
+      const stored = await this.metadata()
+      if (stored && typeof stored.mime === 'string' && stored.mime) {
+        this.mime = stored.mime
+      }
+    }
     return this
+  }
+
+  /**
+   * The name metadata stored inside the container, or null when it has none.
+   *
+   * Read on demand rather than during `init`: most playback never needs it, and
+   * this costs a few extra range reads. The password stays in this process, so
+   * the renderer can ask "what does this container say about itself?" without
+   * ever holding the key.
+   */
+  async metadata() {
+    try {
+      const probe = await this.source.read(0, PROBE_SIZE)
+      const meta = await readMeta(this.source, this.password, probe)
+      return Object.keys(meta).length ? meta : null
+    } catch {
+      // A container whose block is damaged or absent is not an error here: the
+      // caller only asked to see it, and "no metadata" is a valid answer.
+      return null
+    }
   }
 
   /** Decrypt one body block, deduplicating concurrent requests for it. */
@@ -268,6 +322,19 @@ export class MediaRegistry {
 
   get(id) {
     return this.sessions.get(id)
+  }
+
+  /**
+   * Name metadata of an open session, or null when it has none.
+   *
+   * Null also covers "not an encrypted container" and "session gone": the
+   * caller only wants to show what the file says about itself, and every one of
+   * those answers is "nothing".
+   */
+  async metadata(id) {
+    const session = this.sessions.get(id)
+    if (!session || typeof session.metadata !== 'function') return null
+    return session.metadata()
   }
 
   async close(id) {

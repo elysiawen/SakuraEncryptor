@@ -13,6 +13,8 @@
  *   Body      blocks of AES-256-GCM(chunk) || TAG(16)
  */
 import crypto from 'node:crypto'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
 
 export const MAGIC = Buffer.from('SakuraEK', 'ascii')
 export const VERSION = Buffer.from('001', 'ascii')
@@ -35,6 +37,22 @@ export const THUMB_NONCE_SIZE = 12
 export const THUMB_LEN_SIZE = 5
 export const THUMB_HEADER_SIZE = THUMB_MAGIC.length + THUMB_NONCE_SIZE + THUMB_LEN_SIZE // 22
 export const PROBE_SIZE = HEADER_SIZE + OPTIONS_SIZE + THUMB_HEADER_SIZE // 99
+
+/**
+ * Metadata block, between the preview and the body.
+ *
+ * Holds the original name and MIME type as JSON, encrypted with the same key
+ * and bound by the same AAD as the body. Absent entirely in containers written
+ * before it existed — no magic, no length — so a reader peeks for the magic
+ * where the body would otherwise start.
+ */
+export const META_MAGIC = Buffer.from('SKEM', 'ascii')
+export const META_NONCE_SIZE = 12
+export const META_LEN_SIZE = 5
+export const META_HEADER_SIZE = META_MAGIC.length + META_NONCE_SIZE + META_LEN_SIZE // 21
+// Far past any honest name, small enough that a corrupted length cannot be
+// used to exhaust memory.
+export const META_MAX_SIZE = 64 * 1024
 
 export const CHUNK_SIZE = 1024 * 1024
 export const ENC_BLOCK_SIZE = CHUNK_SIZE + TAG_SIZE
@@ -59,8 +77,12 @@ export function looksLikeContainer(probe) {
  *
  * The returned `bodyOffset` is where the first encrypted block starts, so a
  * reader can jump straight to any block without scanning the whole file.
+ *
+ * `metaLen` is the metadata block's total length when the caller has already
+ * seen one — it is variable, so it cannot be part of the fixed probe. Pass 0
+ * (the default) for a container written before the block existed.
  */
-export function parsePrefix(probe) {
+export function parsePrefix(probe, metaLen = 0) {
   if (!probe || probe.length < PROBE_SIZE) {
     throw new Error('File too small to be a valid .ske container')
   }
@@ -109,7 +131,7 @@ export function parsePrefix(probe) {
     thumbNonce,
     thumbLen,
     iterations,
-    bodyOffset: PROBE_SIZE + thumbLen,
+    bodyOffset: PROBE_SIZE + thumbLen + metaLen,
   }
 }
 
@@ -187,6 +209,116 @@ export function encodeKdfIterations(iterations) {
 }
 
 /**
+ * Read the metadata block's header, if the container has one.
+ *
+ * Returns `null` when there is no block — a container written before it existed
+ * goes straight from the preview to the body, which is why this is a peek and
+ * not a fixed field in the probe. One extra `read` of 22 bytes is the whole
+ * cost, and only for the readers that care about the name.
+ */
+export async function readMetaHeader(source, probe) {
+  const prefix = parsePrefix(probe)
+  const at = PROBE_SIZE + prefix.thumbLen
+  const head = await source.read(at, META_HEADER_SIZE)
+  if (head.length < META_MAGIC.length || !head.subarray(0, META_MAGIC.length).equals(META_MAGIC)) {
+    return null
+  }
+  if (head.length < META_HEADER_SIZE) {
+    throw new Error('Truncated metadata block')
+  }
+  const nonce = head.subarray(META_MAGIC.length, META_MAGIC.length + META_NONCE_SIZE)
+  const len = head.readUIntBE(META_MAGIC.length + META_NONCE_SIZE, META_LEN_SIZE)
+  if (len > META_MAX_SIZE) {
+    // The length is attacker-controlled: reading it blindly would let a hostile
+    // container ask for gigabytes.
+    throw new Error(`Metadata block too large: ${len} bytes (limit ${META_MAX_SIZE})`)
+  }
+  return {
+    nonce,
+    len,
+    blockLen: META_HEADER_SIZE + len,
+    offset: at,
+  }
+}
+
+/**
+ * Decrypt the metadata block into its dict, or `{}` when there is none.
+ *
+ * An empty result is not an error: it means the container predates the block,
+ * and the caller should fall back to the encrypted file name.
+ */
+export async function readMeta(source, password, probe = null) {
+  const head = probe ? parsePrefix(probe) : parsePrefix(await source.read(0, PROBE_SIZE))
+  const meta = await readMetaHeader(source, probe || (await source.read(0, PROBE_SIZE)))
+  if (!meta || !meta.len) return {}
+
+  const key = deriveKey(password, head.salt, head.iterations)
+  verifyKeyCheck(head, key)
+
+  const ciphertext = await source.read(meta.offset + META_HEADER_SIZE, meta.len)
+  if (ciphertext.length !== meta.len) throw new Error('Truncated metadata block')
+
+  const aad = Buffer.concat([
+    head.aadPrefix,
+    head.options,
+    META_MAGIC,
+    encodeThumbLength(meta.len),
+  ])
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, meta.nonce)
+  decipher.setAAD(aad)
+  decipher.setAuthTag(ciphertext.subarray(ciphertext.length - TAG_SIZE))
+  const plain = Buffer.concat([
+    decipher.update(ciphertext.subarray(0, ciphertext.length - TAG_SIZE)),
+    decipher.final(),
+  ])
+
+  try {
+    const parsed = JSON.parse(plain.toString('utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    // A block that decrypts but does not parse is corrupt. Treat it as absent
+    // rather than failing the file: the name has another copy.
+    return {}
+  }
+}
+
+/** Serialise metadata to the block body, or an empty buffer for none. */
+export function encodeMeta(meta) {
+  if (!meta || !Object.keys(meta).length) return Buffer.alloc(0)
+  // Sorted keys and no spaces, matching the Python writer: the same metadata
+  // must produce the same bytes, or a re-encryption would differ for no reason.
+  const ordered = {}
+  for (const key of Object.keys(meta).sort()) ordered[key] = meta[key]
+  return Buffer.from(JSON.stringify(ordered), 'utf8')
+}
+
+/**
+ * The metadata written when the caller does not supply any.
+ *
+ * Three fields, because each one is something a damaged file name destroys:
+ * the name itself, the media type (readers otherwise infer it *from the name*,
+ * so `BROKEN.ske` makes it unknowable), and the plaintext size (recoverable
+ * from the container geometry, but storing it saves a full decrypt and lets a
+ * reader notice a truncated body).
+ *
+ * The media type comes from `mime` when the caller passes one, so this module
+ * does not have to know the extension table the router keeps.
+ */
+export async function defaultMeta(src, mime = 'application/octet-stream') {
+  const meta = { name: path.basename(src), mime }
+  try {
+    const stat = await fsp.stat(src)
+    // The plaintext size, not the container size: the container is larger by
+    // the header, the preview, and one GCM tag per block.
+    meta.size = stat.size
+  } catch {
+    // A source that cannot be stat'ed will fail later anyway; the name and
+    // type are still worth storing.
+  }
+  return meta
+}
+
+/**
  * Decrypt the preview envelope from a container.
  *
  * Costs `99 + THUMB_LEN` bytes (≈40 KB) instead of the 1 MiB first block, which
@@ -196,7 +328,10 @@ export function encodeKdfIterations(iterations) {
 export async function readThumbnail(source, password, probe = null) {
   // Callers that already probed the header pass it in: for a remote file one
   // `read` is one HTTP range request, so probing twice is worth avoiding.
-  const prefix = parsePrefix(probe || (await source.read(0, PROBE_SIZE)))
+  const raw = probe || (await source.read(0, PROBE_SIZE))
+  // The preview always starts at the same place, so the metadata block after it
+  // does not affect this read — pass 0 and keep it to one range request.
+  const prefix = parsePrefix(raw)
   if (!prefix.thumbLen) return null
 
   const key = deriveKey(password, prefix.salt, prefix.iterations)

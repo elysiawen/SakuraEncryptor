@@ -78,6 +78,7 @@ import com.sakura.encryptor.ui.i18n.LocalLanguage
 import com.sakura.encryptor.ui.i18n.currentLanguage
 import com.sakura.encryptor.ui.i18n.resolveLanguage
 import com.sakura.encryptor.ui.i18n.t
+import com.sakura.encryptor.core.player.MediaKind
 import com.sakura.encryptor.ui.navigation.PlaybackSource
 import com.sakura.encryptor.ui.navigation.Routes
 import com.sakura.encryptor.ui.screens.browse.BrowseScreen
@@ -300,6 +301,18 @@ private fun SakuraNavigation(
         navController.navigate(Routes.player(uri, name, source.name, dir))
     }
 
+    /**
+     * Open the player knowing what the file actually holds.
+     *
+     * Used when the file name cannot answer — a container whose name lost its
+     * extension — so the player does not have to guess from the name and open
+     * the wrong screen.
+     */
+    val openPlayerAs: (String, String, PlaybackSource, String, String) -> Unit =
+        { uri, name, source, dir, kind ->
+            navController.navigate(Routes.player(uri, name, source.name, dir, kind))
+        }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = drawerEnabled,
@@ -372,7 +385,9 @@ private fun SakuraNavigation(
         ) {
             composable(Routes.BROWSE) {
                 BrowseScreen(
-                    onOpenPlayer = openPlayer,
+                    onOpenPlayer = { u, n, s, d, k ->
+                        if (k == null) openPlayer(u, n, s, d) else openPlayerAs(u, n, s, d, k.name)
+                    },
                     onOpenDrawer = openDrawer,
                     onManageProfiles = { navController.navigate(Routes.PROFILES) },
                     onGoLocal = {
@@ -383,7 +398,9 @@ private fun SakuraNavigation(
 
             composable(Routes.LOCAL) {
                 LocalScreen(
-                    onOpenPlayer = openPlayer,
+                    onOpenPlayer = { u, n, s, d, k ->
+                        if (k == null) openPlayer(u, n, s, d) else openPlayerAs(u, n, s, d, k.name)
+                    },
                     onOpenDrawer = openDrawer,
                 )
             }
@@ -441,12 +458,19 @@ private fun SakuraNavigation(
                         type = NavType.StringType
                         defaultValue = ""
                     },
+                    navArgument(Routes.PLAYER_ARG_KIND) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
                 ),
             ) { entry ->
                 val uri = entry.arguments?.getString(Routes.PLAYER_ARG_URI).orEmpty()
                 val name = entry.arguments?.getString(Routes.PLAYER_ARG_NAME).orEmpty()
                 val source = PlaybackSource.fromId(entry.arguments?.getString(Routes.PLAYER_ARG_SOURCE))
                 val dir = entry.arguments?.getString(Routes.PLAYER_ARG_DIR).orEmpty()
+                // Empty means "the caller did not know", and the player falls
+                // back to the file name.
+                val kind = Routes.parseKind(entry.arguments?.getString(Routes.PLAYER_ARG_KIND))
 
                 PlayerScreen(
                     uri = uri,
@@ -454,6 +478,7 @@ private fun SakuraNavigation(
                     source = source,
                     directory = dir,
                     onBack = { navController.popBackStack() },
+                    kind = kind,
                 )
             }
         }

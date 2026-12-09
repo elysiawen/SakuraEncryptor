@@ -36,6 +36,22 @@ const THUMB_LEN_SIZE = 5
 const THUMB_MAGIC_LEN = THUMB_MAGIC.length
 const THUMB_ENVELOPE_SIZE = THUMB_MAGIC_LEN + THUMB_NONCE_SIZE + THUMB_LEN_SIZE  // 22
 
+// Optional metadata block, between the preview and the body. Absent in
+// containers written before it existed, which is why it is detected by magic
+// rather than by a flag or a version byte.
+const META_MAGIC = 'SKEM'
+const META_MAGIC_LEN = META_MAGIC.length  // 4
+const META_NONCE_SIZE = 12
+const META_LEN_SIZE = 5
+const META_HEADER_SIZE = META_MAGIC_LEN + META_NONCE_SIZE + META_LEN_SIZE  // 21
+// The length is attacker-controlled: refuse an absurd one before trusting it.
+const META_MAX_SIZE = 64 * 1024
+
+// How much of a container the raw route will hand out in one response. Enough
+// for the header, the preview, and the metadata block; small enough that
+// inspecting a container never turns into downloading it.
+const RAW_HEAD_MAX = 1024 * 1024
+
 // Options block: key check | work factor | reserved flags (zero).
 const KEY_CHECK_SIZE = 16
 const KEY_CHECK_LABEL = new TextEncoder().encode('ske-keycheck')
@@ -249,7 +265,7 @@ let perfCacheMisses = 0
 let perfLastDecryptMs = 0   // Latest block decryption latency in ms
 
 class FileSession {
-    constructor(url, salt, masterIv, key, totalSize, isLocal = false, aad = null, bodyOffset = PROBE_SIZE) {
+    constructor(url, salt, masterIv, key, totalSize, isLocal = false, aad = null, bodyOffset = PROBE_SIZE, storedMime = '') {
         this.url = url
         this.salt = salt
         this.masterIv = masterIv
@@ -258,6 +274,9 @@ class FileSession {
         this.isLocal = isLocal
         this.aad = aad  // 38-byte header prefix, authenticated as AAD
         this.bodyOffset = bodyOffset  // header + thumbnail envelope
+        // The type the container stores, or '' when it stores none. Used before
+        // the name, because a name can be damaged and the stored type cannot.
+        this.storedMime = storedMime
         this.lastUsed = Date.now()
 
         // Precompute plaintext metrics
@@ -346,6 +365,15 @@ self.addEventListener('fetch', (event) => {
     // Cloud Decrypt
     else if (url.pathname.startsWith('/ske-decrypt')) {
         event.respondWith(handleDecrypt(event.request, url))
+    }
+    // Raw container bytes, for reading what the file says about itself. Must be
+    // matched before /ske-local, which decrypts and would strip the block — and
+    // the local variant before the remote one, since its path is a prefix of it.
+    else if (url.pathname.startsWith('/ske-raw-local')) {
+        event.respondWith(handleRawContainer(event.request, url, true))
+    }
+    else if (url.pathname.startsWith('/ske-raw')) {
+        event.respondWith(handleRawContainer(event.request, url, false))
     }
     // Local files (decrypted or served verbatim)
     else if (url.pathname.startsWith('/ske-local')) {
@@ -517,6 +545,73 @@ async function readUpstreamRange(target, isLocal, start, end) {
 }
 
 // ── Main handler ──────────────────────────────────────────────
+/**
+ * Serve the *encrypted* container bytes, untouched.
+ *
+ * Every other route in this worker returns plaintext, which is why the metadata
+ * panel could not read anything: the block lives inside the ciphertext, and a
+ * decrypted stream no longer contains it. This route exists so the page can
+ * inspect the container without the worker decrypting it first.
+ *
+ * Only the head is served: the block sits near the front, so a few hundred KB
+ * is enough. Returning the whole container would defeat streaming.
+ *
+ * The response also carries `X-SKE-Plain-Size`, the plaintext length derived
+ * from the container geometry. The page cannot compute it — that needs the
+ * header, the preview length, the metadata length, and the per-block tag
+ * overhead — and the raw container size is *not* the answer: it is larger by
+ * all of those. Without this header the panel compares a container size against
+ * a stored plaintext size and reports a truncation that never happened.
+ */
+async function handleRawContainer(request, url, isLocal = false) {
+    const target = isLocal
+        ? decodeURIComponent(url.pathname.replace('/ske-raw-local', '').replace(/^\/+/, ''))
+        : url.searchParams.get('url')
+    if (!target) return new Response('No target provided', { status: 400 })
+
+    const range = request.headers.get('Range')
+    const match = range && /bytes=(\d+)-(\d*)/.exec(range)
+    const start = match ? Number(match[1]) : 0
+    const end = match && match[2] ? Number(match[2]) : RAW_HEAD_MAX - 1
+
+    try {
+        const bytes = await readUpstreamRange(target, isLocal, start, end)
+        const headers = {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(bytes.length),
+            'Accept-Ranges': 'bytes',
+        }
+
+        // Deriving the plaintext size needs a session, which needs the password.
+        // Inspection is a read-only convenience, so a container that cannot be
+        // opened simply omits the header rather than failing the request.
+        const plainSize = await plainSizeOf(target, isLocal)
+        if (plainSize !== null) headers['X-SKE-Plain-Size'] = String(plainSize)
+
+        return new Response(bytes, { status: match ? 206 : 200, headers })
+    } catch (err) {
+        return new Response(`Cannot read container: ${err.message}`, { status: 502 })
+    }
+}
+
+/**
+ * Plaintext length of a container, or null when it cannot be determined.
+ *
+ * Reuses the session cache, so a container already being played costs nothing.
+ * A failure is not an error here: the caller only wants a number to display.
+ */
+async function plainSizeOf(target, isLocal) {
+    try {
+        if (!(await ensurePassword())) return null
+        const querySize = isLocal ? localFiles.get(target)?.size : null
+        const session = await getOrCreateSession(target, querySize, isLocal)
+        session.touch()
+        return session.totalPlainSize
+    } catch {
+        return null
+    }
+}
+
 async function handleDecrypt(request, url, isLocal = false) {
     if (!(await ensurePassword())) {
         return namedResponse(new SkeError('NO_KEY', 'No decryption key set.'))
@@ -664,7 +759,35 @@ async function createSession(url, querySize, isLocal = false) {
         headerBytes,
         ENVELOPE_START + THUMB_MAGIC_LEN + THUMB_NONCE_SIZE,
     )
-    const bodyOffset = PROBE_SIZE + thumbLen
+
+    // The metadata block is optional and variable length, and it sits between
+    // the preview and the body — so the body offset cannot be computed from the
+    // fixed probe alone. Missing it makes every block read land mid-block: the
+    // file plays as noise. One extra range read settles it.
+    let metaLen = 0
+    try {
+        const metaAt = PROBE_SIZE + thumbLen
+        const head = await readUpstreamRange(url, isLocal, metaAt, metaAt + META_HEADER_SIZE - 1)
+        if (head.length >= META_MAGIC_LEN) {
+            const metaMagic = new TextDecoder().decode(head.slice(0, META_MAGIC_LEN))
+            if (metaMagic === META_MAGIC && head.length >= META_HEADER_SIZE) {
+                const declared = readThumbLength(head, META_MAGIC_LEN + META_NONCE_SIZE)
+                // The length is attacker-controlled; refuse an absurd one before
+                // trusting it for the offset.
+                if (declared > META_MAX_SIZE) {
+                    throw new SkeError('CORRUPT', 'Metadata block too large')
+                }
+                metaLen = META_HEADER_SIZE + declared
+            }
+        }
+    } catch (err) {
+        // A missing or unreadable block is not fatal: the file still plays, it
+        // simply has no stored name. Only a corrupt *length* is re-thrown.
+        if (err instanceof SkeError) throw err
+        metaLen = 0
+    }
+
+    const bodyOffset = PROBE_SIZE + thumbLen + metaLen
 
     if (!totalSize && querySize) {
         totalSize = parseInt(querySize, 10)
@@ -673,7 +796,57 @@ async function createSession(url, querySize, isLocal = false) {
     if (totalSize < bodyOffset) throw new Error('Corrupted .ske thumbnail envelope')
 
     console.log(`[SW] Session ready: ${totalSize} bytes, v${version}, body@${bodyOffset}, key derived`)
-    return new FileSession(url, salt, masterIv, key, totalSize, isLocal, aad, bodyOffset)
+    // The block says what the file holds, which outlives a damaged file name.
+    // Read it once here: the content type is needed on the very first request,
+    // and a name with no extension would otherwise be served as octet-stream
+    // and refuse to play. A block that will not decrypt is not fatal — the file
+    // still plays, it just has no stored type to fall back on.
+    let storedMime = ''
+    if (metaLen > 0) {
+        try {
+            const metaAt = PROBE_SIZE + thumbLen
+            // The block header is *not* inside `headerBytes`: that only holds
+            // the fixed probe, and the block sits past the preview. Read the
+            // whole envelope and take the nonce from it.
+            const envelope = await readUpstreamRange(
+                url,
+                isLocal,
+                metaAt,
+                metaAt + metaLen - 1,
+            )
+            if (envelope.length < metaLen) throw new Error('Truncated metadata block')
+
+            const nonce = envelope.subarray(META_MAGIC_LEN, META_MAGIC_LEN + META_NONCE_SIZE)
+            const ciphertext = envelope.subarray(META_HEADER_SIZE)
+
+            // AAD = header prefix ‖ options ‖ "SKEM" ‖ BE40(ciphertext length),
+            // the same shape the writers build.
+            const lengthBytes = new Uint8Array(META_LEN_SIZE)
+            writeThumbLength(lengthBytes, 0, ciphertext.length)
+            const metaAad = concatBuffers([
+                headerBytes.subarray(0, AAD_PREFIX_SIZE),
+                headerBytes.subarray(HEADER_SIZE, HEADER_SIZE + OPTIONS_SIZE),
+                new TextEncoder().encode(META_MAGIC),
+                lengthBytes,
+            ])
+
+            const plain = await crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv: nonce, additionalData: metaAad },
+                key,
+                ciphertext,
+            )
+            const parsed = JSON.parse(new TextDecoder().decode(plain))
+            if (parsed && typeof parsed.mime === 'string') storedMime = parsed.mime
+        } catch (err) {
+            // Logged rather than silent: a stored type that stops working is
+            // invisible in the UI, because the file still plays — just as the
+            // wrong type.
+            console.warn('[SW] Stored metadata unreadable:', err?.message || err)
+            storedMime = ''
+        }
+    }
+
+    return new FileSession(url, salt, masterIv, key, totalSize, isLocal, aad, bodyOffset, storedMime)
 }
 
 // ── Range request handling ────────────────────────────────────
@@ -768,7 +941,7 @@ async function fetchAndAssembleBlocks(session, startBlock, endBlock, rangeStart,
     return new Response(result, {
         status: 206,
         headers: {
-            'Content-Type': getMimeType(session.url),
+            'Content-Type': session.storedMime || getMimeType(session.url),
             'Content-Range': `bytes ${rangeStart}-${rangeEnd}/${totalPlainSize}`,
             'Content-Length': String(result.length),
             'Accept-Ranges': 'bytes',
@@ -880,7 +1053,7 @@ async function handleFullRequest(session) {
     return new Response(result, {
         status: 200,
         headers: {
-            'Content-Type': getMimeType(url),
+            'Content-Type': session.storedMime || getMimeType(url),
             'Content-Length': String(result.length),
             'Accept-Ranges': 'bytes',
         },

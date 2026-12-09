@@ -13,6 +13,11 @@ package com.sakura.encryptor.core.crypto
  *         KEY_CHECK(16) | KDF_ITERATIONS(5, big-endian) | FLAGS(1)
  *     Thumbnail envelope (22 + N bytes, always present):
  *         THUMB_MAGIC(5) | THUMB_NONCE(12) | THUMB_LEN(5, big-endian) | THUMB_CT(N)
+ *     Metadata envelope (22 + M bytes, optional):
+ *         META_MAGIC(5) | META_NONCE(12) | META_LEN(5, big-endian) | META_CT(M)
+ *         Holds the original name and MIME type as JSON, encrypted like the
+ *         body. Absent entirely in containers written before it existed, so a
+ *         reader peeks for META_MAGIC where the body would otherwise start.
  *     Body (N blocks):
  *         each block = AES-256-GCM(chunk) | GCM_TAG(16)
  *         The last block may be shorter than CHUNK_SIZE.
@@ -67,6 +72,25 @@ object SkeFormat {
 
     /** Header + options + envelope: enough bytes to locate the first body block. */
     const val PROBE_SIZE = HEADER_SIZE + OPTIONS_SIZE + THUMB_ENVELOPE_SIZE
+
+    // --- Metadata envelope ---------------------------------------------------
+    /** "SKEM" is four characters, unlike the five-character "SKETH". */
+    const val META_MAGIC_SIZE = 4
+    const val META_NONCE_SIZE = 12
+    const val META_LEN_SIZE = 5
+
+    /** 4 + 12 + 5 = 21 */
+    const val META_ENVELOPE_SIZE = META_MAGIC_SIZE + META_NONCE_SIZE + META_LEN_SIZE
+
+    val META_MAGIC: ByteArray = "SKEM".toByteArray(Charsets.US_ASCII)
+
+    /**
+     * The block holds a name and a MIME type — a few hundred bytes at most.
+     * The length is attacker-controlled, so the ceiling is checked before a
+     * single byte is allocated; without it a hostile container can ask for
+     * gigabytes and take the process down.
+     */
+    const val META_MAX_SIZE = 64 * 1024
 
     // --- Preview payload rules (mirrors generate_thumbnail in crypto.py) -----
     /**

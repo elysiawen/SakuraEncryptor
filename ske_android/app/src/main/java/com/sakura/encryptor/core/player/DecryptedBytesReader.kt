@@ -42,7 +42,12 @@ class DecryptedBytesReader(private val sourceFactory: CipherBlockSourceFactory) 
 
             if (password.isNullOrEmpty()) throw IOException(t(R.string.player_locked_unlock_decrypt_file))
 
-            val header = SkeHeader.parse(head)
+            // `parseContainer` peeks for a metadata block; without it the body
+            // offset stays at the fixed probe and the block is decrypted as
+            // data, which fails as "wrong password" for a correct one.
+            val header = SkeHeader.parseContainer(head) { offset, length ->
+                readRange(source, offset, length)
+            }
             // create() derives with the work factor recorded in the container
             // and rejects a wrong password before any block is read.
             val decryptor = SkeBlockDecryptor.create(header, password)

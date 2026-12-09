@@ -52,8 +52,7 @@
 
     <!-- Context Menu -->
     <Teleport to="body">
-      <Transition name="ctx-pop">
-        <div
+      <Transition name="ctx-pop">        <div
           v-if="menu.show"
           class="ctx-menu glass-card"
           :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
@@ -72,12 +71,28 @@
           <div v-if="menu.item" class="ctx-item" @click="startRename">
             <span>✏️</span> {{ t('browser.rename') }}
           </div>
+          <!-- Only a container has anything stored inside to look at. -->
+          <div
+            v-if="menu.item && !menu.item.is_dir && isContainer(menu.item)"
+            class="ctx-item"
+            @click="showMetadata"
+          >
+            <span>🏷️</span> {{ t('meta.action') }}
+          </div>
           <div v-if="menu.item" class="ctx-item ctx-danger" @click="confirmDelete">
             <span>🗑️</span> {{ t('common.delete') }}
           </div>
         </div>
       </Transition>
     </Teleport>
+
+    <MetadataDialog
+      :visible="metaVisible"
+      :info="metaPanel.info.value"
+      :loading="metaPanel.loading.value"
+      :error="metaPanel.error.value"
+      @close="metaVisible = false"
+    />
 
     <!-- New Folder Dialog -->
     <n-modal v-model:show="mkdir.show" preset="card" :title="t('browser.newFolder')" class="ske-modal" style="max-width: 380px;">
@@ -176,6 +191,8 @@ import { renameItem, deleteItems, makeDir, getFileInfo, uploadFile as uploadRemo
 import { useFabManager, FAB_BASE_DESKTOP, FAB_BASE_MOBILE, FAB_SIZE, FAB_GAP } from '../../composables/useFabManager.js'
 import { useDownloadManager } from '../../composables/useDownloadManager.js'
 import { buildDecryptProxyUrl, isEncryptedFileName, toDownloadUrl } from '../../composables/useFileDownload.js'
+import { useMetadata, guessMimeFromName } from '../../composables/useMetadata.js'
+import MetadataDialog from '../common/MetadataDialog.vue'
 
 const props = defineProps({
   mode: { type: String, required: true },
@@ -212,6 +229,11 @@ const uploadFabBottom = computed(() => {
 
 // ── Context Menu ──
 const menu = reactive({ show: false, x: 0, y: 0, item: null })
+
+// The metadata panel: `info` is null until the read finishes, and stays null
+// when the container carries no block (a valid answer, not an error).
+const metaPanel = useMetadata()
+const metaVisible = ref(false)
 
 function openMenu(e, item) {
   const pad = 8
@@ -408,6 +430,54 @@ function startRename() {
   rename.newName = menu.item?.decName || ''
   rename.show = true
   closeMenu()
+}
+
+/** A container is the only thing with a metadata block to show. */
+function isContainer(item) {
+  if (!item) return false
+  return !!item.encrypted || isEncryptedFileName(item.encName || item.name || '')
+}
+
+/**
+ * Show what a container says about itself.
+ *
+ * The block is inside the encrypted region, so the bytes have to be the
+ * container's own. Entries in this list carry no URL — one is resolved per
+ * action, exactly like download — and the URL that comes back is the storage's,
+ * still encrypted. Feeding the decrypt proxy URL here would return plaintext,
+ * which no longer contains the block.
+ */
+async function showMetadata() {
+  const item = menu.item
+  if (!item) return
+  closeMenu()
+  metaPanel.reset()
+  metaVisible.value = true
+
+  const facts = {
+    name: item.decName || item.name || item.encName || '',
+    size: item.size || 0,
+    // Entries carry no media type; derive it from the name the list shows, so
+    // the "current" section still has something to say.
+    mime: item.mime || guessMimeFromName(item.decName || item.name || ''),
+    noKeyMessage: t('meta.noKey'),
+  }
+
+  // A local entry is a picked `File`, which already is the container.
+  if (!isRemote.value && item.file) {
+    metaPanel.read({ file: item.file }, facts)
+    return
+  }
+
+  try {
+    const absPath = joinPath(getRoutePath(), item.encName || item.name)
+    const info = await getFileInfo(absPath)
+    if (!info.url) throw new Error(t('errors.noFileUrl'))
+    metaPanel.read({ url: info.url, isLocal: !isRemote.value }, facts)
+  } catch (err) {
+    // The panel reports the failure; nothing else here can proceed without a URL.
+    metaPanel.error.value = err?.message || String(err)
+  }
 }
 
 async function doRename() {

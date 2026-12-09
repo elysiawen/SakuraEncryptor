@@ -7,7 +7,7 @@
 import { reactive } from 'vue'
 import { waitUntilRunning } from './embedded.js'
 import { t } from '../i18n.js'
-import { activeProfile, toast } from './session.js'
+import { activeProfile } from './session.js'
 
 export const cloud = reactive({
   sessionId: '',
@@ -192,10 +192,4 @@ export function formatSize(bytes) {
 
 export function playable(entry) {
   return !entry.isDir && !entry.locked && ['video', 'audio', 'image'].includes(entry.kind)
-}
-
-export function requirePlayable(entry) {
-  if (playable(entry)) return true
-  toast(entry.locked ? t('browse.playLocked') : t('browse.playUnsupported'), 'error')
-  return false
 }

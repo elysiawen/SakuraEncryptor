@@ -35,7 +35,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { mimeFor, parseRange } from './media-router.js'
 import { checkName } from './ske-names.js'
-import { geometry, looksLikeContainer, parsePrefix, PROBE_SIZE } from './ske-format.js'
+import {
+  geometry,
+  looksLikeContainer,
+  parsePrefix,
+  META_HEADER_SIZE,
+  META_LEN_SIZE,
+  META_MAGIC,
+  META_NONCE_SIZE,
+  PROBE_SIZE,
+} from './ske-format.js'
 import { encryptFile } from './ske-writer.js'
 import { makeThumbnail } from './thumbnails.js'
 
@@ -925,7 +934,26 @@ export class WebdavGateway {
       const { bytesRead } = await handle.read(buffer, 0, PROBE_SIZE, 0)
       const probe = buffer.subarray(0, bytesRead)
       if (!looksLikeContainer(probe)) return cipherSize
-      return geometry(cipherSize, parsePrefix(probe).bodyOffset).plainSize
+      // The metadata block sits between the preview and the body and is
+      // variable length, so the body offset has to account for it. Ignoring it
+      // overstates the plaintext length and WebDAV clients then request bytes
+      // past the end.
+      const metaHead = Buffer.alloc(META_HEADER_SIZE)
+      const { bytesRead: metaRead } = await handle.read(
+        metaHead,
+        0,
+        META_HEADER_SIZE,
+        PROBE_SIZE + parsePrefix(probe).thumbLen,
+      )
+      let metaLen = 0
+      if (metaRead >= META_MAGIC.length && metaHead.subarray(0, META_MAGIC.length).equals(META_MAGIC)) {
+        if (metaRead >= META_HEADER_SIZE) {
+          metaLen =
+            META_HEADER_SIZE +
+            metaHead.readUIntBE(META_MAGIC.length + META_NONCE_SIZE, META_LEN_SIZE)
+        }
+      }
+      return geometry(cipherSize, parsePrefix(probe, metaLen).bodyOffset).plainSize
     } catch {
       // A file mid-write, or a foreign format: the ciphertext size still lets
       // Explorer draw the row, and GET reports the exact length.

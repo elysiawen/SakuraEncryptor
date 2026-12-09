@@ -23,9 +23,12 @@ def resource_path(relative_path):
 
 from ske_cli.crypto import (
     NAME_SALT,
+    default_meta,
     derive_key,
     decrypt_file,
     decrypt_thumbnail,
+    read_meta,
+    resolve_name,
     decrypt_name,
     encrypt_file,
     encrypt_name,
@@ -1618,6 +1621,9 @@ class SkeGui(TkinterDnD.Tk):
                     planned.dst,
                     password,
                     cover=job.cover_for(planned.src),
+                    # The original name, so a container whose file name gets
+                    # truncated or rewritten can still say what it holds.
+                    meta=default_meta(planned.src),
                 )
             except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
                 errors += 1
@@ -1706,9 +1712,7 @@ class SkeGui(TkinterDnD.Tk):
                     dec_dir.mkdir(parents=True, exist_ok=True)
 
                 if item.is_file():
-                    # Decrypt file name
-                    enc_name_part = item.name[:-len(SKE_EXT)]
-                    dec_fname = decrypt_name(enc_name_part, key)
+                    dec_fname = self._name_for(item, key, password)
                     if not dec_fname:
                         raise Exception("Failed to decrypt filename")
                     dst_file = dec_dir / dec_fname
@@ -1743,6 +1747,19 @@ class SkeGui(TkinterDnD.Tk):
             self._log(t("gui.decrypt_done", ok=done - errors, errors=errors), "info"),
             self._set_busy(False),
         ))
+
+    def _name_for(self, ske_path: Path, key: bytes, password: str) -> str:
+        """The original name, file name first and the stored copy as fallback.
+
+        Delegates to `crypto.resolve_name` so the GUI, the CLI and every other
+        client agree on the order — a disagreement here is how the same
+        container gets two different names depending on which tool opened it.
+        """
+        return resolve_name(
+            ske_path,
+            password,
+            t("gui.name_unrecoverable", name=ske_path.name),
+        )
 
     def _on_export_cover_toggle(self) -> None:
         """Remember the choice, so the next visit to the page keeps it."""

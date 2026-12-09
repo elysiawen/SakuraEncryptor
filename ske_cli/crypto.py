@@ -13,6 +13,12 @@ File format (.ske):
         THUMB_MAGIC(5) | THUMB_NONCE(12) | THUMB_LEN(5, big-endian) | THUMB_CT(N)
         THUMB_LEN counts the ciphertext including its 16-byte GCM tag.
         THUMB_LEN == 0 means the file carries no thumbnail.
+    Metadata envelope (22 + M bytes, optional):
+        META_MAGIC(5) | META_NONCE(12) | META_LEN(5, big-endian) | META_CT(M)
+        Holds the original name and MIME type as JSON, encrypted like the body.
+        Absent entirely — no magic, no length, nothing — in containers written
+        before this block existed. Readers tell the two apart by peeking for
+        META_MAGIC where the body would otherwise start.
     Body (N blocks):
         each block = AES-256-GCM(chunk) | GCM_TAG(16)
         The last block may be shorter than CHUNK_SIZE.
@@ -55,6 +61,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+import json
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -78,6 +86,31 @@ THUMB_MAGIC = b"SKETH"
 THUMB_NONCE_SIZE = 12
 THUMB_LEN_SIZE = 5
 THUMB_HEADER_SIZE = len(THUMB_MAGIC) + THUMB_NONCE_SIZE + THUMB_LEN_SIZE  # 22
+
+# Metadata trailer inside the thumbnail payload. The envelope's plaintext is
+# arbitrary bytes — a JPEG to every reader that looks at it — so the name can
+# ride along there without touching the container layout, the AAD, or the
+# version byte. JPEG decoders stop at the EOI marker and ignore whatever
+# follows, so this is invisible to anything that only wants the picture.
+# Metadata envelope, between the thumbnail and the body:
+#     META_MAGIC(5) | META_NONCE(12) | META_LEN(5, big-endian) | META_CT(N)
+#
+# It holds the original name and MIME type, encrypted with the same key and
+# bound to the header by the same AAD as the body, so nothing about the file is
+# readable without the password. A container written before this block existed
+# simply has no trailer: META_LEN is absent, and readers fall back to the
+# encrypted file name. That is why the version byte does not change — an old
+# container and a new one differ only in how many bytes sit before the body, and
+# every reader already learns that from the envelope lengths.
+META_MAGIC = b"SKEM"
+META_NONCE_SIZE = 12
+META_LEN_SIZE = 5
+META_HEADER_SIZE = len(META_MAGIC) + META_NONCE_SIZE + META_LEN_SIZE  # 21
+
+# The block holds a name and a MIME type — a few hundred bytes at most. 64 KiB
+# is far past any honest value and small enough that a corrupted length field
+# cannot be used to exhaust memory.
+META_MAX_SIZE = 64 * 1024
 # File-browser tiles are ~300 CSS px square, i.e. ~600 physical pixels on a 2x
 # display. 512 keeps them crisp without inflating the envelope (JPEG q80 ≈ 40 KB).
 THUMB_MAX_SIDE = 512
@@ -245,6 +278,8 @@ def encrypt_file(
     password: str,
     thumbnail: bytes | None = None,
     cover: str | Path | None = None,
+    meta: dict | None = None,
+    store_name: bool = True,
 ) -> None:
     """
     Encrypt *src* into *dst* using the .ske chunked format (version 001).
@@ -262,6 +297,18 @@ def encrypt_file(
     precedence over *thumbnail* and skips the "is a preview worth it" rules,
     because a cover the user chose is the point rather than an optimisation.
     Raises ``ValueError`` when that image cannot be used.
+
+    *meta* is a small dict — typically ``{"name": ..., "mime": ..., "size": ...}``
+    — stored in an encrypted block after the preview. It is the fallback for the
+    original name: the file name carries it too, but a name can be truncated by a
+    filesystem or rewritten by a storage service, and then the only copy left is
+    the one inside the container.
+
+    By default the source file's own name is stored, because every real caller
+    wants that and an omitted argument should not silently produce a container
+    with no fallback. Pass *store_name* = False (or an explicit *meta* = None
+    with *store_name* = False) to write no block at all, which is what the
+    format tests do to pin the 99-byte baseline.
     """
     src = Path(src)
     dst = Path(dst)
@@ -295,18 +342,34 @@ def encrypt_file(
 
     envelope = THUMB_MAGIC + thumb_nonce + encode_thumb_length(len(thumb_ct)) + thumb_ct
 
+    # The metadata block follows the preview. Absent metadata writes nothing at
+    # all rather than a zero-length block, so a container without it stays
+    # exactly as long as it always was.
+    if meta is None and store_name:
+        meta = default_meta(Path(src))
+    meta_body = encode_meta(meta)
+    meta_nonce = os.urandom(META_NONCE_SIZE)
+    if meta_body:
+        meta_aad = aad + META_MAGIC + encode_thumb_length(len(meta_body) + TAG_SIZE)
+        meta_ct = aesgcm.encrypt(meta_nonce, meta_body, meta_aad)
+        meta_block = META_MAGIC + meta_nonce + encode_thumb_length(len(meta_ct)) + meta_ct
+    else:
+        meta_block = b""
+
     with open(src, "rb") as fin, open(dst, "wb") as fout:
-        # Reserve the header (SHMAC is only known at the end), then options and
-        # the envelope. The body starts right after them.
+        # Reserve the header (SHMAC is only known at the end), then options, the
+        # envelope and the metadata block. The body starts right after them.
         fout.write(bytes(HEADER_SIZE))
         fout.write(options)
         fout.write(envelope)
+        fout.write(meta_block)
 
         block_index = 0
         body_mac = hmac.new(key, digestmod=hashlib.sha256)
         body_mac.update(header_prefix)
         body_mac.update(options)
         body_mac.update(envelope)
+        body_mac.update(meta_block)
 
         while True:
             chunk = fin.read(CHUNK_SIZE)
@@ -321,6 +384,69 @@ def encrypt_file(
         fout.seek(0)
         fout.write(header_prefix)
         fout.write(body_mac.digest()[:SHMAC_SIZE])
+
+
+
+
+def guess_mime(name: str) -> str:
+    """Best-effort media type for a file name.
+
+    Only used to fill the metadata block, so a miss is harmless: the reader
+    falls back to the same guess it would have made from the file name, and
+    ``application/octet-stream`` when the name says nothing at all.
+
+    ``mimetypes`` is initialised lazily and reads the Windows registry, which is
+    slow enough to notice on the first call, so the map is built once.
+    """
+    if not mimetypes.inited:
+        mimetypes.init()
+    guessed, _ = mimetypes.guess_type(name, strict=False)
+    return guessed or "application/octet-stream"
+
+
+def default_meta(src: Path) -> dict:
+    """The metadata written when the caller does not supply any.
+
+    Three fields, because each one is something a damaged file name destroys:
+
+    - ``name`` — the original name itself.
+    - ``mime`` — the type, which readers otherwise infer *from the name*; rename
+      the container to ``BROKEN.ske`` and the type becomes unknowable.
+    - ``size`` — the plaintext length. This one is recoverable from the container
+      geometry, but storing it makes the answer available without decrypting the
+      whole body and lets a reader detect a truncated body.
+
+    ``size`` is the plaintext size, not the container size: the container is
+    larger by the header, the preview, and one GCM tag per block.
+    """
+    try:
+        size = src.stat().st_size
+    except OSError:
+        size = None
+    meta = {"name": src.name, "mime": guess_mime(src.name)}
+    if size is not None:
+        meta["size"] = size
+    return meta
+
+
+def encode_meta(meta: dict | None) -> bytes:
+    """Serialise name metadata as the block's JSON body, or b"" for none."""
+    if not meta:
+        return b""
+    # Sorted keys, no spaces: the same metadata must produce the same bytes, so
+    # re-encrypting the same file does not differ for no reason.
+    return json.dumps(meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def decode_meta(payload: bytes) -> dict:
+    """Parse a metadata block body. Malformed content is treated as absent."""
+    if not payload:
+        return {}
+    try:
+        meta = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
 
 
 def generate_thumbnail(
@@ -584,6 +710,37 @@ def decrypt_thumbnail(src: str | Path, password: str) -> bytes | None:
         ) from exc
 
 
+def read_meta(src: str | Path, password: str) -> dict:
+    """Return the container's name metadata, or ``{}`` when it carries none.
+
+    The dict is whatever was stored — normally ``{"name": ..., "mime": ...}``.
+    An empty result is not an error: it means the container predates the
+    metadata block, and the caller should fall back to the encrypted file name.
+    """
+    with open(src, "rb") as fin:
+        prefix = _read_prefix(fin)
+
+    if not prefix.meta_ct:
+        return {}
+
+    key = derive_key(password, prefix.salt, prefix.iterations)
+    _verify_key_check(prefix, key)
+
+    aad = (
+        prefix.header[:AAD_PREFIX_SIZE]
+        + prefix.options
+        + META_MAGIC
+        + encode_thumb_length(len(prefix.meta_ct))
+    )
+    try:
+        payload = AESGCM(key).decrypt(prefix.meta_nonce, prefix.meta_ct, aad)
+    except Exception as exc:
+        raise ValueError(
+            "Metadata decryption failed. Wrong password or corrupted file."
+        ) from exc
+    return decode_meta(payload)
+
+
 @dataclass(frozen=True)
 class _Prefix:
     """Everything before the body: header, options and thumbnail envelope."""
@@ -597,6 +754,12 @@ class _Prefix:
     thumb_nonce: bytes
     thumb_ct: bytes
     body_offset: int
+    # The metadata block, empty when the container predates it. `meta_block` is
+    # the raw bytes (empty when absent) so the body MAC covers exactly what is
+    # on disk, which is what lets one reader accept both layouts.
+    meta_nonce: bytes = b""
+    meta_ct: bytes = b""
+    meta_block: bytes = b""
 
 
 def _verify_key_check(prefix: _Prefix, key: bytes) -> None:
@@ -643,6 +806,35 @@ def _read_prefix(fin) -> _Prefix:
         if len(thumb_ct) != thumb_len:
             raise ValueError("Truncated thumbnail envelope")
 
+    # The metadata block is optional, and its absence is not an error: a
+    # container written before it existed goes straight from the preview to the
+    # body. That is why the version byte did not change.
+    meta_nonce = b""
+    meta_ct = b""
+    meta_block = b""
+    peek = fin.read(len(META_MAGIC))
+    if peek == META_MAGIC:
+        rest = fin.read(META_HEADER_SIZE - len(META_MAGIC))
+        if len(rest) < META_HEADER_SIZE - len(META_MAGIC):
+            raise ValueError("Truncated metadata block")
+        meta_nonce = rest[:META_NONCE_SIZE]
+        meta_len = int.from_bytes(rest[META_NONCE_SIZE:], "big")
+        if meta_len > META_MAX_SIZE:
+            # The length is attacker-controlled. Reading it blindly would let a
+            # hostile container ask for gigabytes and take the process down, so
+            # the ceiling is checked before a single byte is allocated.
+            raise ValueError(
+                f"Metadata block too large: {meta_len} bytes (limit {META_MAX_SIZE})"
+            )
+        if meta_len:
+            meta_ct = fin.read(meta_len)
+            if len(meta_ct) != meta_len:
+                raise ValueError("Truncated metadata block")
+        meta_block = peek + rest + meta_ct
+    elif peek:
+        # Not a metadata block, so those bytes are the start of the body.
+        fin.seek(-len(peek), io.SEEK_CUR)
+
     return _Prefix(
         header=header,
         options=options,
@@ -653,7 +845,57 @@ def _read_prefix(fin) -> _Prefix:
         thumb_nonce=thumb_nonce,
         thumb_ct=thumb_ct,
         body_offset=fin.tell(),
+        meta_nonce=meta_nonce,
+        meta_ct=meta_ct,
+        meta_block=meta_block,
     )
+
+
+def resolve_name(ske_path: str | Path, password: str, missing: str | None = None) -> str:
+    """The original name of a container, preferring the file name.
+
+    The file name comes first because it is the copy the user can see, and the
+    one that is normally intact — a container that was never renamed needs
+    nothing from inside it. The metadata block is the fallback for the damaged
+    cases: a name truncated by a filesystem, rewritten by a storage service, or
+    replaced by a hand rename. Those are exactly the cases where the name alone
+    gives no answer.
+
+    Containers written before the block existed have no fallback, so a damaged
+    name is unrecoverable for them; this raises rather than guessing, because a
+    file with the wrong name is worse than one reported as broken.
+
+    *missing* is the message for that case, so a caller can supply a localised
+    one; the default is English because this module has no UI strings.
+
+    Raises ``ValueError`` when neither copy can be read.
+    """
+    ske_path = Path(ske_path)
+    key = derive_key(password, NAME_SALT)
+
+    # The extension is not part of the encrypted token, so it is stripped before
+    # the name can be read. A container that lost its extension entirely still
+    # has a usable metadata block, which is why the fallback is worth having.
+    suffix = ske_path.suffix
+    token = ske_path.name[: -len(suffix)] if suffix else ske_path.name
+    try:
+        name = decrypt_name(token, key)
+        if name:
+            return name
+    except Exception:  # noqa: BLE001 - damaged name, so try the block
+        pass
+
+    try:
+        stored = read_meta(ske_path, password).get("name")
+    except Exception:  # noqa: BLE001 - no usable block either
+        stored = None
+    if isinstance(stored, str) and stored.strip():
+        # The block holds a bare name, but a hostile container could hold a
+        # path; keeping only the last component stops it writing outside the
+        # output directory.
+        return Path(stored).name
+
+    raise ValueError(missing or f"Could not recover the name of {ske_path.name}")
 
 
 def decrypt_file(src: str | Path, dst: str | Path, password: str) -> None:
@@ -682,6 +924,9 @@ def decrypt_file(src: str | Path, dst: str | Path, password: str) -> None:
         mac.update(prefix.header[:AAD_PREFIX_SIZE])
         mac.update(prefix.options)
         mac.update(prefix.envelope)
+        # Empty for a container written before the metadata block existed, so
+        # the same reader verifies both layouts without a version check.
+        mac.update(prefix.meta_block)
 
         with open(dst, "wb") as fout:
             block_index = 0

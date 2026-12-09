@@ -22,6 +22,8 @@ import {
   IV_SIZE,
   KDF_ITERATIONS,
   MAGIC,
+  META_MAGIC,
+  META_NONCE_SIZE,
   SALT_SIZE,
   SHMAC_SIZE,
   TAG_SIZE,
@@ -30,10 +32,16 @@ import {
   VERSION,
   blockNonce,
   computeKeyCheck,
+  defaultMeta,
   deriveKey,
   encodeKdfIterations,
+  encodeMeta,
   encodeThumbLength,
 } from './ske-format.js'
+// The extension table lives with the router, which is also the reader that
+// turns a stored `mime` back into something playable. Importing it here keeps
+// one table instead of two that can disagree.
+import { mimeFor } from './media-router.js'
 
 /**
  * Encrypt `src` into `dst`.
@@ -43,6 +51,8 @@ import {
  * @param {string} options.dst
  * @param {string} options.password
  * @param {Buffer|null} [options.thumbnail] pre-rendered JPEG, or null for none
+ * @param {object|null} [options.meta] name metadata. Omit it to store the source
+ *   file name; pass `null` to store none at all.
  * @param {(processed: number, total: number) => void} [options.onProgress]
  * @param {AbortSignal} [options.signal]
  */
@@ -51,6 +61,7 @@ export async function encryptFile({
   dst,
   password,
   thumbnail = null,
+  meta,
   onProgress,
   signal,
 }) {
@@ -103,6 +114,40 @@ export async function encryptFile({
     thumbCipher,
   ])
 
+  // The original name, so a container whose file name gets truncated or
+  // rewritten can still say what it holds. Encrypted with the same key and
+  // bound by the same AAD as the body. No metadata writes no block at all,
+  // which keeps the layout identical to a container that predates it.
+  //
+  // `meta === undefined` means the caller did not choose, so the default set is
+  // stored — that is what every encrypt path wants. An explicit `null` means
+  // "no block", which the writer tests use to pin the 99-byte baseline.
+  const metaBody = encodeMeta(
+    meta === undefined ? await defaultMeta(src, mimeFor(path.basename(src))) : meta,
+  )
+  const metaNonce = crypto.randomBytes(META_NONCE_SIZE)
+  let metaBlock = Buffer.alloc(0)
+  if (metaBody.length) {
+    const metaAad = Buffer.concat([
+      aad,
+      META_MAGIC,
+      encodeThumbLength(metaBody.length + TAG_SIZE),
+    ])
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, metaNonce)
+    cipher.setAAD(metaAad)
+    const metaCipher = Buffer.concat([
+      cipher.update(metaBody),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ])
+    metaBlock = Buffer.concat([
+      META_MAGIC,
+      metaNonce,
+      encodeThumbLength(metaCipher.length),
+      metaCipher,
+    ])
+  }
+
   await fsp.mkdir(path.dirname(dst), { recursive: true })
   const handle = await fsp.open(dst, 'w')
   let failed = false
@@ -112,15 +157,26 @@ export async function encryptFile({
     await handle.write(Buffer.alloc(HEADER_SIZE), 0, HEADER_SIZE, 0)
     await handle.write(options, 0, options.length, HEADER_SIZE)
     await handle.write(envelope, 0, envelope.length, HEADER_SIZE + options.length)
+    if (metaBlock.length) {
+      await handle.write(
+        metaBlock,
+        0,
+        metaBlock.length,
+        HEADER_SIZE + options.length + envelope.length,
+      )
+    }
 
     const mac = crypto.createHmac('sha256', key)
     mac.update(headerPrefix)
     mac.update(options)
     mac.update(envelope)
+    // Empty when there is no metadata; `update` with an empty buffer is a no-op,
+    // so one code path verifies both layouts.
+    mac.update(metaBlock)
 
     let index = 0
     let processed = 0
-    let position = HEADER_SIZE + options.length + envelope.length
+    let position = HEADER_SIZE + options.length + envelope.length + metaBlock.length
 
     const stream = fs.createReadStream(src, { highWaterMark: CHUNK_SIZE })
     for await (const chunk of stream) {

@@ -20,6 +20,7 @@
     "verify:fragmented": "node scripts/verify-fragmented.mjs",
     "verify:history": "node scripts/verify-history.mjs",
     "verify:i18n": "node scripts/i18n-audit.mjs",
+        "verify:kind-fallback": "node scripts/verify-kind-fallback.mjs",
     "verify:jobs": "node scripts/verify-jobs.mjs",
     "verify:music": "electron scripts/verify-music.mjs",
     "verify:names": "node scripts/verify-names.mjs",

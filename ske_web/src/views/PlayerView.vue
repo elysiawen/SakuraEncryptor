@@ -19,6 +19,10 @@
             <span class="mobile-text">💬</span>
           </n-button>
         </n-dropdown>
+        <n-button v-if="isEncrypted" quaternary size="small" @click="openMetadata">
+          <span class="desktop-text">🏷️ {{ t('meta.action') }}</span>
+          <span class="mobile-text">🏷️</span>
+        </n-button>
         <n-button quaternary size="small" @click="showPlaylist = !showPlaylist">
           <span class="desktop-text">📋 {{ t('player.playlist') }}</span>
           <span class="mobile-text">📋</span>
@@ -53,6 +57,14 @@
       @close="showPlaylist = false"
       @select="onPlaylistSelect"
     />
+
+    <MetadataDialog
+      :visible="showMeta"
+      :info="metaPanel.info.value"
+      :loading="metaPanel.loading.value"
+      :error="metaPanel.error.value"
+      @close="showMeta = false"
+    />
   </MediaLayout>
 </template>
 
@@ -66,8 +78,10 @@ import MediaTopbar from '../components/media-player/MediaTopbar.vue'
 import VideoPlayer from '../components/media-player/VideoPlayer.vue'
 import PerfMonitor from '../components/media-player/PerfMonitor.vue'
 import PlaylistPanel from '../components/media-player/PlaylistPanel.vue'
+import MetadataDialog from '../components/common/MetadataDialog.vue'
 import { useFileResolver } from '../composables/useFileResolver.js'
 import { usePlaylist } from '../composables/usePlaylist.js'
+import { useMetadata, guessMimeFromName } from '../composables/useMetadata.js'
 import { usePerfMonitor } from '../composables/usePerfMonitor.js'
 import { useSubtitles, buildSubtitlePayload } from '../composables/useSubtitles.js'
 import { toDownloadUrl } from '../composables/useFileDownload.js'
@@ -81,6 +95,29 @@ const { perf, start: startPerf, stop: stopPerf } = usePerfMonitor()
 const { tracks: subtitleTracks, scan: scanSubtitles } = useSubtitles()
 const videoPlayerRef = ref(null)
 const showPlaylist = ref(false)
+
+// The metadata panel: what the container says about itself.
+const metaPanel = useMetadata()
+const showMeta = ref(false)
+
+function openMetadata() {
+  showMeta.value = true
+  metaPanel.read(
+    // `rawUrl` is the storage's own URL, which still holds the ciphertext. The
+    // playback URL cannot be used: the worker decrypts it, and the metadata
+    // block does not survive that.
+    { url: rawUrl.value, isLocal: isLocal.value },
+    {
+      name: decryptedName.value,
+      size: rawSize.value,
+      // Derived from the name rather than hard-coded: this view serves every
+      // kind of video, and a fixed `video/mp4` would be wrong for the rest.
+      // The panel shows it under "read now", which is exactly what it is.
+      mime: guessMimeFromName(decryptedName.value),
+      noKeyMessage: t('meta.noKey'),
+    },
+  )
+}
 
 // Encrypted files are downloaded through the Service Worker's plaintext
 // streaming endpoint; unencrypted ones use the raw link directly.

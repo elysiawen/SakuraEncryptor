@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -101,7 +102,12 @@ import com.sakura.encryptor.ui.navigation.PlaybackSource
 import com.sakura.encryptor.ui.rememberAppViewModel
 import com.sakura.encryptor.ui.util.formatDuration
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.sakura.encryptor.core.player.MetadataReader
+import com.sakura.encryptor.ui.components.MetadataDialog
+import com.sakura.encryptor.ui.components.MetadataState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -193,6 +199,8 @@ fun VideoPlayerScreen(
     var playlist by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
     var playlistIndex by remember { mutableIntStateOf(-1) }
     var showPlaylist by remember { mutableStateOf(false) }
+    // Metadata panel state; null means closed.
+    var metaState by remember { mutableStateOf<MetadataState?>(null) }
 
     // Set when playback fails irrecoverably, so the user sees a reason and a
     // way out instead of a black rectangle.
@@ -330,11 +338,31 @@ fun VideoPlayerScreen(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
+    // A type inferred from the name is only as good as the name. A container
+    // whose name lost its extension would otherwise be handed to ExoPlayer as
+    // octet-stream, which it cannot pick an extractor for. The container stores
+    // its own type, so fall back to that — computed once, because the subtitle
+    // path rebuilds the item and must not re-probe.
+    var resolvedMime by remember { mutableStateOf("") }
+    LaunchedEffect(currentUri, password) {
+        val named = MediaTypes.mimeOf(currentName)
+        resolvedMime = if (named == "application/octet-stream" && password.isNotEmpty()) {
+            runCatching {
+                val factory = container.skeDataSourceFactory.blockSourceFactory()
+                MetadataReader.read(factory, Uri.parse(currentUri), password, currentName)
+                    .stored?.get("mime")
+            }.getOrNull() ?: named
+        } else {
+            named
+        }
+    }
+
     LaunchedEffect(currentUri, retryToken) {
         val resumeAt = playbackViewModel.resumePosition(currentUri)
+
         val item = MediaItem.Builder()
             .setUri(Uri.parse(currentUri))
-            .setMimeType(MediaTypes.mimeOf(currentName))
+            .setMimeType(resolvedMime)
             .build()
 
         exoPlayer.setMediaItem(item, resumeAt.coerceAtLeast(0))
@@ -385,7 +413,7 @@ fun VideoPlayerScreen(
         val wasPlaying = exoPlayer.isPlaying
         val itemWithSubs = MediaItem.Builder()
             .setUri(Uri.parse(uri))
-            .setMimeType(MediaTypes.mimeOf(displayName))
+            .setMimeType(resolvedMime.ifEmpty { MediaTypes.mimeOf(displayName) })
             .setSubtitleConfigurations(configs)
             .build()
 
@@ -691,6 +719,31 @@ fun VideoPlayerScreen(
                         }
                     }
 
+                    // Only meaningful for an encrypted container, and only once
+                    // the password is known: the block is inside the ciphertext.
+                    if (password.isNotEmpty()) {
+                        IconButton(onClick = {
+                            metaState = MetadataState(loading = true)
+                            playerScope.launch {
+                                // `currentUri`, not `uri`: switching episodes
+                                // changes what is actually on screen, and the
+                                // panel must describe that container.
+                                metaState = loadMetadata(
+                                    uri = currentUri,
+                                    password = password,
+                                    displayName = currentName,
+                                    container = container,
+                                )
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = t(R.string.meta_action),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
                     if (subtitleTracks.isNotEmpty()) {
                         IconButton(onClick = { showSubtitleMenu = true }) {
                             Icon(
@@ -875,6 +928,10 @@ fun VideoPlayerScreen(
         )
     }
 
+    if (metaState != null) {
+        MetadataDialog(state = metaState!!, onDismiss = { metaState = null })
+    }
+
     if (showPlaylist) {
         PlaylistSheet(
             items = playlist,
@@ -886,6 +943,35 @@ fun VideoPlayerScreen(
             },
             onDismiss = { showPlaylist = false },
         )
+    }
+}
+
+/**
+ * Read the container's metadata for the dialog.
+ *
+ * Runs off the main thread: it derives a key, which is deliberately slow, and
+ * touches storage. A failure is shown in the dialog rather than thrown, because
+ * a container that cannot be inspected should still play.
+ */
+private suspend fun loadMetadata(
+    uri: String,
+    password: String,
+    displayName: String,
+    container: com.sakura.encryptor.AppContainer,
+): MetadataState = withContext(Dispatchers.IO) {
+    runCatching {
+        val parsed = Uri.parse(uri)
+        // Reuse playback's own plumbing rather than building a second path.
+        val factory = container.skeDataSourceFactory.blockSourceFactory()
+        val result = MetadataReader.read(factory, parsed, password, displayName)
+        MetadataState(
+            stored = result.stored,
+            currentName = result.currentName,
+            currentSize = result.currentSize,
+            currentType = result.currentType,
+        )
+    }.getOrElse { err ->
+        MetadataState(error = err.message ?: err.javaClass.simpleName)
     }
 }
 

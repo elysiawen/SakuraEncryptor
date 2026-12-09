@@ -57,4 +57,21 @@
     <string name="theme_dark">深色</string>
     <string name="common_list_separator">、</string>
     <string name="common_and">和</string>
+    <string name="meta_action">查看元数据</string>
+    <string name="meta_title">元数据</string>
+    <string name="meta_reading">正在读取…</string>
+    <string name="meta_stored_title">容器内保存</string>
+    <string name="meta_stored_name">文件名</string>
+    <string name="meta_stored_type">格式</string>
+    <string name="meta_stored_size">原始大小</string>
+    <string name="meta_current_title">当前读取</string>
+    <string name="meta_current_name">文件名</string>
+    <string name="meta_current_type">格式</string>
+    <string name="meta_current_size">明文大小</string>
+    <string name="meta_absent">这个容器没有保存元数据</string>
+    <string name="meta_absent_hint">文件本身仍可正常解密和播放，只是没有内置的文件名、格式和大小副本。</string>
+    <string name="meta_mismatch_title">大小不一致</string>
+    <string name="meta_mismatch_hint">容器内记录 %1$d 字节，但当前读出 %2$d 字节。文件可能在传输中被截断。</string>
+    <string name="meta_no_key">需要先输入密码才能读取元数据。</string>
+    <string name="meta_close">关闭</string>
 </resources>

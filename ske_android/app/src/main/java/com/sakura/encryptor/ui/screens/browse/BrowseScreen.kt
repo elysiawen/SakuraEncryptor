@@ -100,7 +100,7 @@ import com.sakura.encryptor.ui.util.formatBytes
 
 @Composable
 fun BrowseScreen(
-    onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String) -> Unit,
+    onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String, kind: MediaKind?) -> Unit,
     onOpenDrawer: () -> Unit,
     onManageProfiles: () -> Unit,
     onGoLocal: () -> Unit,
@@ -212,7 +212,7 @@ fun BrowseScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is BrowseViewModel.Event.OpenPlayer ->
-                    onOpenPlayer(event.uri, event.name, event.source, state.path)
+                    onOpenPlayer(event.uri, event.name, event.source, state.path, event.kind)
 
                 is BrowseViewModel.Event.Message ->
                     Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()

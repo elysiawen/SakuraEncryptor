@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.sakura.encryptor.core.alist.DecryptedEntry
 import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.crypto.SkeFormat
@@ -16,6 +17,7 @@ import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.media.PreviewLoader
 import com.sakura.encryptor.core.player.CipherBlockSourceFactory
 import com.sakura.encryptor.core.player.MediaKind
+import com.sakura.encryptor.core.player.MetadataReader
 import com.sakura.encryptor.core.player.MediaTypes
 import com.sakura.encryptor.core.profile.ProfileRepository
 import com.sakura.encryptor.core.remote.RemoteException
@@ -61,7 +63,13 @@ class BrowseViewModel(
     }
 
     sealed interface Event {
-        data class OpenPlayer(val uri: String, val name: String, val source: PlaybackSource) : Event
+        data class OpenPlayer(
+            val uri: String,
+            val name: String,
+            val source: PlaybackSource,
+            /** What the container says it holds, when the name cannot answer. */
+            val kind: MediaKind? = null,
+        ) : Event
         data class Message(val text: String) : Event
 
         /** The account asked for a one-time password before it will sign in. */
@@ -329,11 +337,11 @@ class BrowseViewModel(
             openFolder(entry)
             return
         }
-        val kind = MediaTypes.kindOf(entry.displayName)
-        if (kind == MediaKind.OTHER) {
-            send(Event.Message(t(R.string.browse_playable_media_file, entry.displayName)))
-            return
-        }
+        // `kindOf` reads the file name, which is only a guess. A container whose
+        // name lost its extension is not "unsupported" — it is a video whose name
+        // no longer says so, and the container stores its own type. Ask before
+        // refusing; the probe costs one short read.
+        val namedKind = MediaTypes.kindOf(entry.displayName)
 
         _state.update { it.copy(isPreparing = true) }
         viewModelScope.launch {
@@ -343,14 +351,42 @@ class BrowseViewModel(
                     // Seed the exact size AList reported, so the player and the
                     // image decryptor never have to guess it.
                     cipherBlockSourceFactory.rememberSize(url, size)
+
+                    val kind = if (namedKind != MediaKind.OTHER) {
+                        namedKind
+                    } else {
+                        probeKind(url)
+                    }
+                    if (kind == MediaKind.OTHER) {
+                        _state.update { it.copy(isPreparing = false) }
+                        send(Event.Message(t(R.string.browse_playable_media_file, entry.displayName)))
+                        return@onSuccess
+                    }
+
                     _state.update { it.copy(isPreparing = false) }
-                    _events.send(Event.OpenPlayer(url, entry.displayName, PlaybackSource.CLOUD))
+                    _events.send(Event.OpenPlayer(url, entry.displayName, PlaybackSource.CLOUD, kind))
                 }
                 .onFailure { throwable ->
                     _state.update { it.copy(isPreparing = false) }
                     send(Event.Message(throwable.message ?: t(R.string.browse_cannot_get_playback_url)))
                 }
         }
+    }
+
+    /**
+     * The kind the container reports, falling back to OTHER when it says nothing.
+     *
+     * A failure is not an error here: an unreadable container should still report
+     * "unsupported" rather than leave the user waiting on a probe.
+     */
+    private suspend fun probeKind(url: String): MediaKind = withContext(Dispatchers.IO) {
+        runCatching {
+            MetadataReader.kindOf(
+                cipherBlockSourceFactory,
+                Uri.parse(url),
+                vault.password.orEmpty(),
+            ) ?: MediaKind.OTHER
+        }.getOrDefault(MediaKind.OTHER)
     }
 
     /** Queue a download job for the selection; `.ske` files are decrypted too. */

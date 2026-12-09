@@ -57,7 +57,12 @@ class SkeDataSource(
                 prefix.copyOf(SkeFormat.MAGIC_SIZE).contentEquals(SkeFormat.MAGIC)
 
             val totalSize = if (isContainer) {
-                val header = SkeHeader.parse(prefix)
+                // `parseContainer` peeks for a metadata block; without it the
+                // body offset stays at the fixed probe and the block gets
+                // decrypted as data, which fails as "wrong password".
+                val header = SkeHeader.parseContainer(prefix) { offset, length ->
+                    readAt(source, offset, length)
+                }
                 val password = factory.passwordFor(uri)
                 val decryptor = factory.decryptorFor(password, header)
 
@@ -197,4 +202,13 @@ class SkeDataSourceFactory(
 
     /** Drop memoised keys, e.g. when a password changes or the vault locks. */
     fun invalidateKeys() = DerivedKeyCache.clear()
+
+    /**
+     * The block source behind this factory, for read-only inspection.
+     *
+     * The metadata panel needs the same storage plumbing playback uses — the
+     * same HTTP client, the same SAF handles, the same size cache — and
+     * rebuilding it elsewhere would mean a second, subtly different path.
+     */
+    internal fun blockSourceFactory(): CipherBlockSourceFactory = sourceFactory
 }

@@ -58,4 +58,21 @@
     <string name="theme_dark">Dark</string>
     <string name="common_list_separator">", "</string>
     <string name="common_and">" and "</string>
+    <string name="meta_action">View metadata</string>
+    <string name="meta_title">Metadata</string>
+    <string name="meta_reading">Reading…</string>
+    <string name="meta_stored_title">Stored in container</string>
+    <string name="meta_stored_name">File name</string>
+    <string name="meta_stored_type">Type</string>
+    <string name="meta_stored_size">Original size</string>
+    <string name="meta_current_title">Read now</string>
+    <string name="meta_current_name">File name</string>
+    <string name="meta_current_type">Type</string>
+    <string name="meta_current_size">Plaintext size</string>
+    <string name="meta_absent">This container stores no metadata</string>
+    <string name="meta_absent_hint">The file still decrypts and plays normally; it simply carries no built-in copy of the name, type, and size.</string>
+    <string name="meta_mismatch_title">Size differs</string>
+    <string name="meta_mismatch_hint">The container records %1$d bytes but %2$d were read. The file may have been truncated in transit.</string>
+    <string name="meta_no_key">Enter the password first to read metadata.</string>
+    <string name="meta_close">Close</string>
 </resources>

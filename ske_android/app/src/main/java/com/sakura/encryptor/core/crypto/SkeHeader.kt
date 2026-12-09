@@ -27,10 +27,30 @@ class SkeHeader(
     val thumbnailNonce: ByteArray = ByteArray(0),
     /** Ciphertext length of the thumbnail, GCM tag included; 0 when absent. */
     val thumbnailLength: Int = 0,
+    /** Nonce of the metadata envelope; empty when the container has none. */
+    val metaNonce: ByteArray = ByteArray(0),
+    /** Ciphertext length of the metadata block, tag included; 0 when absent. */
+    val metaLength: Int = 0,
 ) {
 
     /** True when a preview is actually stored (some containers carry none). */
     val hasEmbeddedThumbnail: Boolean get() = thumbnailLength > 0
+
+    /** True when the container carries the original name inside it. */
+    val hasMeta: Boolean get() = metaLength > 0
+
+    /**
+     * Where the metadata block's ciphertext starts.
+     *
+     * The block sits right after the preview, so this is the probe plus the
+     * preview plus the block's own 21-byte header. Zero when there is no block.
+     */
+    val metaOffset: Int
+        get() = if (!hasMeta) {
+            0
+        } else {
+            SkeFormat.PROBE_SIZE + thumbnailLength + SkeFormat.META_ENVELOPE_SIZE
+        }
 
     /**
      * AAD for every body block: the 39-byte prefix (MAGIC|VERSION|SALT|MASTER_IV)
@@ -49,10 +69,15 @@ class SkeHeader(
          * Must be at least [SkeFormat.PROBE_SIZE] long, so the options block
          * and the thumbnail envelope can be decoded.
          *
+         * [metaEnvelope] is the decoded metadata block, when the caller has
+         * already peeked for one. It is variable length, so it cannot be part of
+         * the fixed probe; the body offset depends on it. Pass null for a
+         * container written before the block existed.
+         *
          * @throws InvalidSkeFileException when magic/version/options/envelope
          *   are invalid, or when the KDF work factor is out of range.
          */
-        fun parse(bytes: ByteArray): SkeHeader {
+        fun parse(bytes: ByteArray, metaEnvelope: MetaEnvelope? = null): SkeHeader {
             if (bytes.size < SkeFormat.HEADER_SIZE) throw InvalidSkeFileException("File too small to be a valid .ske")
 
             val raw = bytes.copyOf(SkeFormat.HEADER_SIZE)
@@ -84,9 +109,14 @@ class SkeHeader(
                 options = options.bytes,
                 keyCheck = options.keyCheck,
                 kdfIterations = options.iterations,
-                bodyOffset = envelope.bodyOffset,
+                // The metadata block sits between the preview and the body, so
+                // its length shifts everything after it. Miss this and every
+                // block read lands mid-block: the file decrypts to noise.
+                bodyOffset = envelope.bodyOffset + (metaEnvelope?.blockLength ?: 0),
                 thumbnailNonce = envelope.nonce,
                 thumbnailLength = envelope.length,
+                metaNonce = metaEnvelope?.nonce ?: ByteArray(0),
+                metaLength = metaEnvelope?.length ?: 0,
             )
         }
 
@@ -160,9 +190,88 @@ class SkeHeader(
             )
         }
 
+        /**
+         * Decoded metadata block: where it sits and how long it is.
+         *
+         * Returned by [parseMetaEnvelope] and fed back into [parse] so the body
+         * offset accounts for it.
+         */
+        class MetaEnvelope(
+            /** Offset of the block's magic, right after the preview. */
+            val offset: Int,
+            val nonce: ByteArray,
+            /** Ciphertext length, tag included. */
+            val length: Int,
+        ) {
+            /** Total bytes the block occupies, header included. */
+            val blockLength: Int get() = SkeFormat.META_ENVELOPE_SIZE + length
+        }
+
+        /**
+         * Peek for a metadata block right after the preview.
+         *
+         * Returns null when there is none — a container written before the block
+         * existed goes straight from the preview to the body, which is why this
+         * is a peek and not a fixed field in the probe.
+         *
+         * [head] must be the bytes starting at [previewLength] past the probe;
+         * callers read exactly [SkeFormat.META_ENVELOPE_SIZE] of them.
+         *
+         * @throws InvalidSkeFileException when the length is absurd or the
+         *   block is truncated.
+         */
+        fun parseMetaEnvelope(head: ByteArray, previewLength: Int): MetaEnvelope? {
+            if (head.size < SkeFormat.META_MAGIC_SIZE) return null
+            val magic = head.copyOfRange(0, SkeFormat.META_MAGIC_SIZE)
+            if (!magic.contentEquals(SkeFormat.META_MAGIC)) return null
+            if (head.size < SkeFormat.META_ENVELOPE_SIZE) {
+                throw InvalidSkeFileException("Truncated metadata block")
+            }
+            val nonceAt = SkeFormat.META_MAGIC_SIZE
+            val nonce = head.copyOfRange(nonceAt, nonceAt + SkeFormat.META_NONCE_SIZE)
+            val lengthAt = nonceAt + SkeFormat.META_NONCE_SIZE
+            var parsed = 0L
+            for (i in 0 until SkeFormat.META_LEN_SIZE) {
+                parsed = (parsed shl 8) or (head[lengthAt + i].toLong() and 0xFF)
+            }
+            // The length is attacker-controlled: refuse before allocating.
+            if (parsed > SkeFormat.META_MAX_SIZE) {
+                throw InvalidSkeFileException("Metadata block too large: $parsed bytes")
+            }
+            return MetaEnvelope(
+                offset = SkeFormat.PROBE_SIZE + previewLength,
+                nonce = nonce,
+                length = parsed.toInt(),
+            )
+        }
+
+        /**
+         * Parse a container from its leading bytes, accounting for a metadata
+         * block if one is present.
+         *
+         * Every read path needs this, and every read path that forgot it broke
+         * in the same silent way: [parse] without the envelope leaves
+         * `bodyOffset` at the fixed probe, so the metadata block is treated as
+         * the first body block. Decryption then fails the GCM check and the app
+         * reports "wrong password" for a file whose password is fine.
+         *
+         * [readAt] must return the bytes at `[offset, offset + length)`, and
+         * [prefix] the first [SkeFormat.PROBE_SIZE] bytes of the file.
+         */
+        fun parseContainer(
+            prefix: ByteArray,
+            readAt: (offset: Long, length: Int) -> ByteArray,
+        ): SkeHeader {
+            val base = parse(prefix)
+            val previewLength = base.thumbnailLength
+            val metaAt = SkeFormat.PROBE_SIZE.toLong() + previewLength
+            val metaHead = readAt(metaAt, SkeFormat.META_ENVELOPE_SIZE)
+            val envelope = parseMetaEnvelope(metaHead, previewLength) ?: return base
+            return parse(prefix, envelope)
+        }
+
         /** Number of encrypted blocks for a ciphertext of [cipherSize] bytes. */
-        fun blockCount(cipherSize: Long, bodyOffset: Int = SkeFormat.PROBE_SIZE): Long {
-            val body = cipherSize - bodyOffset
+        fun blockCount(cipherSize: Long, bodyOffset: Int = SkeFormat.PROBE_SIZE): Long {            val body = cipherSize - bodyOffset
             if (body <= 0) return 0
             return (body + SkeFormat.ENC_BLOCK_SIZE - 1) / SkeFormat.ENC_BLOCK_SIZE
         }

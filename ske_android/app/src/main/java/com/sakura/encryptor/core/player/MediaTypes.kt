@@ -28,6 +28,20 @@ object MediaTypes {
         else -> MediaKind.OTHER
     }
 
+    /**
+     * The kind a MIME type describes.
+     *
+     * The counterpart of [kindOf] for callers that have a type but no usable
+     * name — which is the case whenever a container's file name has been
+     * damaged or stripped, since the type it stores outlives the name.
+     */
+    fun kindOfMime(mime: String): MediaKind = when {
+        mime.startsWith("video/", ignoreCase = true) -> MediaKind.VIDEO
+        mime.startsWith("audio/", ignoreCase = true) -> MediaKind.AUDIO
+        mime.startsWith("image/", ignoreCase = true) -> MediaKind.IMAGE
+        else -> MediaKind.OTHER
+    }
+
     fun isPlayable(name: String): Boolean {
         val kind = kindOf(name)
         return kind == MediaKind.VIDEO || kind == MediaKind.AUDIO || kind == MediaKind.IMAGE

@@ -271,7 +271,9 @@ class TestHeaderOptions:
             enc = Path(tmpdir) / "out.ske"
             dec = Path(tmpdir) / "out.bin"
             src.write_bytes(b"x" * (CHUNK_SIZE + 1000))
-            encrypt_file(src, enc, "pw")
+            # No metadata block: this test pins a body offset of exactly
+            # PROBE_SIZE so the truncation point is easy to reason about.
+            encrypt_file(src, enc, "pw", store_name=False)
 
             blob = enc.read_bytes()
             enc.write_bytes(blob[: PROBE_SIZE + CHUNK_SIZE + TAG_SIZE])

@@ -57,13 +57,29 @@
           type="button"
           :title="copyTitle"
           @click="copyLink"
-        >
-          <svg v-if="linkState === 'copied'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        >          <svg v-if="linkState === 'copied'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M5 12.5l4.5 4.5L19 7.5" />
           </svg>
           <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <rect x="9" y="9" width="10" height="10" rx="2" />
             <path d="M15 8.6V6.4A1.4 1.4 0 0 0 13.6 5H6.4A1.4 1.4 0 0 0 5 6.4v7.2A1.4 1.4 0 0 0 6.4 15h2.2" />
+          </svg>
+        </button>
+
+        <!-- What the open container says about itself. Only meaningful once a
+             session exists, which is exactly when `player.id` is set. -->
+        <button
+          v-if="player.id"
+          class="icon"
+          type="button"
+          :title="$t('meta.action')"
+          @click="openMetadata"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7.5V5.6c0-.9.7-1.6 1.6-1.6h3.2c.5 0 1 .2 1.4.6l1.3 1.3c.3.4.8.6 1.3.6h5.6c.9 0 1.6.7 1.6 1.6v2.9" />
+            <path d="M4 9.5h16l-1.6 8.2c-.2.9-.9 1.5-1.8 1.5H7.4c-.9 0-1.6-.6-1.8-1.5L4 9.5z" />
+            <circle cx="12" cy="13.4" r="1.1" fill="currentColor" stroke="none" />
+            <path d="M12 15.4v2.1" />
           </svg>
         </button>
 
@@ -172,15 +188,24 @@
         </div>
       </aside>
     </Transition>
+
+    <MetadataDialog
+      :visible="meta.show"
+      :info="meta.info"
+      :loading="meta.loading"
+      :error="meta.error"
+      @close="meta.show = false"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import VideoStage from './VideoStage.vue'
 import ImageStage from './ImageStage.vue'
 import ComicStage from './ComicStage.vue'
 import MusicStage from './MusicStage.vue'
+import MetadataDialog from './MetadataDialog.vue'
 import { close, next, player, playAt, playEntry, prefetchEntry, prev, sameEntry } from '../state/player.js'
 import { session, toast } from '../state/session.js'
 import { copyText } from '../utils/clipboard.js'
@@ -313,6 +338,10 @@ async function jumpTo(index) {
  * toast list, and a message nobody can see is worse than no message at all.
  */
 const linkState = ref('')
+
+// The metadata panel. `info` stays null until the read finishes, and remains
+// null when the container carries no block — a valid answer, not a failure.
+const meta = reactive({ show: false, loading: false, error: '', info: null })
 let linkTimer = 0
 
 const copyTitle = computed(() => {
@@ -329,6 +358,28 @@ async function copyLink() {
   linkTimer = setTimeout(() => {
     linkState.value = ''
   }, 2400)
+}
+
+/**
+ * Show what the open container says about itself.
+ *
+ * The session is already open — that is what is playing — so the metadata is
+ * read from it rather than opening a second one. The password never reaches
+ * this window; the main process reads the block and hands back plain facts.
+ */
+async function openMetadata() {
+  if (!player.id) return
+  meta.show = true
+  meta.loading = true
+  meta.error = ''
+  meta.info = null
+  try {
+    meta.info = await window.ske.media.metadata(player.id)
+  } catch (err) {
+    meta.error = err?.message || String(err)
+  } finally {
+    meta.loading = false
+  }
 }
 
 function onMediaError(message) {

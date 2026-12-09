@@ -6,6 +6,7 @@ import com.sakura.encryptor.BuildConfig
 import com.sakura.encryptor.core.crypto.SkeBlockDecryptor
 import com.sakura.encryptor.core.crypto.SkeFormat
 import com.sakura.encryptor.core.crypto.SkeHeader
+import com.sakura.encryptor.core.media.readRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -695,7 +696,12 @@ internal suspend fun openPlaintext(
                 isPlain = true,
             )
         } else {
-            val header = SkeHeader.parse(prefix)
+            // `parseContainer` peeks for a metadata block; parsing the probe
+            // alone leaves the body offset at 99 and the block decrypts as
+            // data, which fails as "wrong password".
+            val header = SkeHeader.parseContainer(prefix) { offset, length ->
+                source.readRange(offset, length)
+            }
             // create() honours the container's KDF work factor and rejects a
             // wrong password up front, so a bad tag read is not silent.
             val decryptor = SkeBlockDecryptor.create(header, password)

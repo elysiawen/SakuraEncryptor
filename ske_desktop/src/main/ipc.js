@@ -11,6 +11,7 @@ import path from 'node:path'
 import { listPlayers, playExternal } from './external-player.js'
 import { decryptName, deriveNameKey, encryptName } from './ske-names.js'
 import { applyLanguage, currentLocale, t } from './i18n.js'
+import { kindOfMime } from './media-router.js'
 
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -655,6 +656,69 @@ export function registerIpc({
   handle('media:close', async (_e, id) => {
     mediaOwners.delete(id)
     return { closed: await registry.close(id) }
+  })
+
+  /**
+   * What a container says about itself.
+   *
+   * `meta` is the block stored inside the file, or null when it has none — the
+   * common case for containers written before the block existed. The renderer
+   * shows the dialog either way: "this file carries no metadata" is a real
+   * answer, not an error, so it must not be reported as a failure.
+   */
+  /**
+   * What kind of media a container actually holds.
+   *
+   * The listing decides `kind` from the file name, which is wrong whenever the
+   * name has been damaged or stripped: `movie` with no extension is not
+   * "unsupported", it is a video whose name no longer says so. The container
+   * stores its own type, so the honest answer needs one short read.
+   *
+   * Opens a throwaway session and closes it immediately — only the header and
+   * the metadata block are read, so this costs two small ranges, not a decrypt.
+   * A container that cannot be opened answers `null` and the caller keeps its
+   * name-based verdict.
+   */
+  handle('media:probeKind', async (_e, payload = {}) => {
+    if (security.isEnabled() && !security.unlocked) return null
+    let id = ''
+    try {
+      // A cloud entry names a path, not a URL: resolving it here keeps the raw
+      // URL on this side, exactly like playback does.
+      let target = payload.target
+      if (!target && payload.sessionId) {
+        const session = cloud.get(payload.sessionId)
+        target = (await cloud.resolve(payload.sessionId, payload.path)).rawUrl
+        payload = { ...payload, password: session.skePassword }
+      }
+      const info = await registry.open({
+        target,
+        password: payload.password,
+        name: payload.name,
+      })
+      id = info.id
+      const stored = await registry.metadata(id)
+      const mime = (stored && stored.mime) || info.mime || ''
+      return { kind: kindOfMime(mime), mime }
+    } catch {
+      return null
+    } finally {
+      if (id) await registry.close(id).catch(() => {})
+    }
+  })
+
+  handle('media:metadata', async (_e, id) => {
+    const session = registry.get(id)
+    if (!session) throw new Error(t('errors.sessionGone'))
+    return {
+      name: session.name,
+      size: session.plainSize,
+      mime: session.mime,
+      // A session for a plain file has no metadata method; both cases are
+      // reported the same way, because both mean "nothing stored inside".
+      encrypted: typeof session.metadata === 'function',
+      meta: await registry.metadata(id),
+    }
   })
 
   /**

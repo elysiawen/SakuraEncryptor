@@ -265,7 +265,11 @@ internal object EnvelopeReader {
 
     fun read(head: ByteArray, source: CipherBlockSource, password: String): ByteArray? {
         if (head.size < SkeFormat.PROBE_SIZE) return null
-        val header = runCatching { SkeHeader.parse(head) }.getOrNull() ?: return null
+        // `parseContainer` so a metadata block does not get mistaken for the
+        // body; the preview itself sits before it either way.
+        val header = runCatching {
+            SkeHeader.parseContainer(head) { offset, length -> source.readRange(offset, length) }
+        }.getOrNull() ?: return null
         if (!header.hasEmbeddedThumbnail) return null
 
         val ciphertext = source.readRange(SkeFormat.PROBE_SIZE.toLong(), header.thumbnailLength)

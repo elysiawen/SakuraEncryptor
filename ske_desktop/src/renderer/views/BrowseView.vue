@@ -242,6 +242,14 @@
         @close="menu.show = false"
       />
 
+      <MetadataDialog
+        :visible="meta.show"
+        :info="meta.info"
+        :loading="meta.loading"
+        :error="meta.error"
+        @close="meta.show = false"
+      />
+
       <PromptDialog
         :visible="mkdir.show"
         :title="$t('files.mkdirTitle')"
@@ -309,6 +317,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
+import MetadataDialog from '../components/MetadataDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import IconImage from '../components/IconImage.vue'
 import PromptDialog from '../components/PromptDialog.vue'
@@ -334,7 +343,6 @@ import {
   playable,
   removeEntries,
   renameEntry,
-  requirePlayable,
 } from '../state/cloud.js'
 import {
   copyable,
@@ -544,16 +552,57 @@ function onKeydown(event) {
   }
 }
 
-function activate(entry) {
+/** Kinds the media router can turn into a stream. */
+const PLAYABLE_KINDS = new Set(['video', 'audio', 'image'])
+
+/**
+ * The kind the container itself reports, or `entry.kind` when it cannot be read.
+ *
+ * Costs one short read of the header plus the metadata block; the throwaway
+ * session is closed again on the main side. A failure leaves the caller's
+ * name-based verdict standing, so an unreadable file still says "unsupported"
+ * instead of hanging on a probe.
+ */
+async function probeKind(entry) {
+  try {
+    // The main side resolves the raw URL itself: the renderer never holds one.
+    const res = await window.ske.media.probeKind({
+      sessionId: cloud.sessionId,
+      path: entry.path,
+      name: entry.name,
+    })
+    return res?.kind || entry.kind
+  } catch {
+    return entry.kind
+  }
+}
+
+async function activate(entry) {
   if (entry.isDir) {
     go(entry.path)
     return
   }
-  if (!requirePlayable(entry)) return
+  if (entry.locked) {
+    toast(t('browse.playLocked'), 'error')
+    return
+  }
+
+  // `kind` comes from the file name, which is only a guess: a container whose
+  // name was stripped or damaged reports "other" while still holding a perfectly
+  // playable video, and it says so in its own metadata. Ask before refusing.
+  let kind = entry.kind
+  if (!PLAYABLE_KINDS.has(kind)) {
+    const probed = await probeKind(entry)
+    if (!PLAYABLE_KINDS.has(probed)) {
+      toast(t('browse.playUnsupported'), 'error')
+      return
+    }
+    kind = probed
+  }
 
   // Same folder, same media kind: the playlist follows what the user is doing.
   const playlist = cloud.entries
-    .filter((item) => playable(item) && item.kind === entry.kind)
+    .filter((item) => playable(item) && item.kind === kind)
     .map((item) => ({
       mode: 'cloud',
       sessionId: cloud.sessionId,
@@ -568,7 +617,7 @@ function activate(entry) {
     sessionId: cloud.sessionId,
     path: entry.path,
     name: entry.name,
-    kind: entry.kind,
+    kind,
   }
 
   playEntry(item, { playlist, index }).catch((err) => toast(err.message, 'error'))
@@ -631,6 +680,10 @@ function downloadSelected() {
 // client's minus 打开: a click already opens, so the menu carries only
 // new folder on the background and download/rename/delete on an entry.
 const menu = reactive({ show: false, x: 0, y: 0, items: [] })
+
+// The metadata panel: info is null until the read finishes, and stays null
+// when the container carries no block (which is a valid answer, not an error).
+const meta = reactive({ show: false, loading: false, error: '', info: null })
 const MENU_WIDTH = 184
 const MENU_ITEM_HEIGHT = 32
 /** A hairline plus its margins; only the menu's own bounds calculation needs it. */
@@ -721,9 +774,53 @@ function buildMenu(entry, players = []) {
     )
   }
 
+  // Metadata is only meaningful for a container, and only once the key check
+  // has passed — a locked entry cannot be read at all. Folders are excluded
+  // even though their names are encrypted too: a folder is not a container and
+  // has no body, so there is nothing inside it to describe.
+  const inspect = []
+  if (!entry.isDir && entry.encrypted && !entry.locked) {
+    inspect.push({
+      label: t('meta.action'),
+      icon: '🏷️',
+      action: () => openMetadata(entry),
+    })
+  }
+
   const destroy = [{ label: t('common.delete'), icon: '🗑️', danger: true, action: () => openDelete(entry) }]
 
-  return grouped([file, playback, destroy])
+  return grouped([file, playback, inspect, destroy])
+}
+
+/**
+ * Show what a container says about itself.
+ *
+ * The session is opened just long enough to read the block: the password stays
+ * in the main process, and the block sits inside the encrypted region, so there
+ * is nothing to read without one. Closing straight after keeps a decrypted
+ * block cache from outliving a dialog that may never be reopened.
+ */
+async function openMetadata(entry) {
+  meta.show = true
+  meta.loading = true
+  meta.error = ''
+  meta.info = null
+
+  let id = ''
+  try {
+    const opened = await window.ske.media.openCloud({
+      sessionId: cloud.sessionId,
+      path: entry.path,
+      name: entry.name,
+    })
+    id = opened.id
+    meta.info = await window.ske.media.metadata(id)
+  } catch (err) {
+    meta.error = err?.message || String(err)
+  } finally {
+    meta.loading = false
+    if (id) await window.ske.media.close(id).catch(() => {})
+  }
 }
 
 /**

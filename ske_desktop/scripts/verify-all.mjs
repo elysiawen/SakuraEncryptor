@@ -54,6 +54,12 @@ const SUITES = [
   // The dialog controls talk to the queue through a different path than the
   // row buttons did; this is what caught the dead switches.
   { name: 'dialog-wiring', script: 'verify-dialog-wiring.mjs', runner: 'node' },
+  // The metadata block is written by three different clients; a mismatch here
+  // misplaces the body offset and the file plays as noise.
+  { name: 'metadata', script: 'verify-metadata.mjs', runner: 'node' },
+  // A container whose name lost its extension still says what it holds; this
+  // pins the fallback that keeps such a file playable.
+  { name: 'kind-fallback', script: 'verify-kind-fallback.mjs', runner: 'node' },
   { name: 'i18n', script: 'i18n-audit.mjs', runner: 'node' },
   { name: 'shell', script: 'verify-shell.mjs', runner: 'electron' },
   { name: 'stage', script: 'verify-stage.mjs', runner: 'electron' },

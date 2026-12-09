@@ -313,6 +313,15 @@ contextBridge.exposeInMainWorld('ske', {
     open: (payload) => invoke('media:open', payload),
     openCloud: (payload) => invoke('media:openCloud', payload),
     close: (id) => invoke('media:close', id),
+    /** What the open container says about itself; `meta` is null when absent. */
+    metadata: (id) => invoke('media:metadata', id),
+    /**
+     * What kind of media a container actually holds.
+     *
+     * The listing guesses from the file name, which fails once the name has
+     * been stripped or damaged. This reads the type the container stores.
+     */
+    probeKind: (payload) => invoke('media:probeKind', payload),
   },
 
   /** Subtitle containers are read as text on the main side and returned decoded. */

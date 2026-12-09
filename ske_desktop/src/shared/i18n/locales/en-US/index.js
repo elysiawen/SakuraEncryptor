@@ -12,6 +12,7 @@ import encrypt from './encrypt.js'
 import errors from './errors.js'
 import files from './files.js'
 import local from './local.js'
+import meta from './meta.js'
 import lock from './lock.js'
 import nav from './nav.js'
 import player from './player.js'
@@ -34,6 +35,7 @@ export default {
   files,
   local,
   lock,
+  meta,
   nav,
   player,
   profiles,

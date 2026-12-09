@@ -7,7 +7,11 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
-        "verify:upload": "node scripts/verify-upload.mjs"
+        "verify:upload": "node scripts/verify-upload.mjs",
+        "verify:sw-metadata": "node scripts/verify-sw-metadata.mjs",
+        "verify:sw-raw": "node scripts/verify-sw-raw.mjs",
+        "verify:meta-cost": "node scripts/verify-meta-cost.mjs",
+        "verify:sw-mime": "node scripts/verify-sw-mime.mjs"
     },
     "dependencies": {
         "artplayer": "^5.2.0",

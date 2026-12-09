@@ -5,6 +5,10 @@ import com.sakura.encryptor.ui.i18n.t
 
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.sakura.encryptor.core.player.MetadataReader
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,7 +88,7 @@ import com.sakura.encryptor.ui.util.formatBytes
  */
 @Composable
 fun LocalScreen(
-    onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String) -> Unit,
+    onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String, kind: MediaKind?) -> Unit,
     onOpenDrawer: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -143,21 +147,55 @@ fun LocalScreen(
         }
     }
 
+    /**
+     * Open [uri] as media, or report that it cannot be played.
+     *
+     * The kind is inferred from [displayName], which is only a guess: a container
+     * whose name lost its extension is not "unsupported", it is a video whose
+     * name no longer says so. For a `.ske` the container stores its own type, so
+     * ask it before refusing. A plain file has nothing to ask, and its name is
+     * all there is.
+     */
+    fun openAsMedia(uri: String, displayName: String, encrypted: Boolean) {
+        // The probe's answer has to travel with the navigation. Passing only the
+        // name would let the player re-derive "other" from it and open the video
+        // screen for a picture — the bug this whole path exists to avoid.
+        fun launch(kind: MediaKind?) =
+            onOpenPlayer(uri, displayName, PlaybackSource.LOCAL, state.treeUri.orEmpty(), kind)
+
+        val named = MediaTypes.kindOf(displayName)
+        if (named != MediaKind.OTHER) {
+            launch(null)
+            return
+        }
+        if (!encrypted) {
+            Toast.makeText(context, t(R.string.browse_playable_media_file, displayName), Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val kind = withContext(Dispatchers.IO) {
+                runCatching {
+                    MetadataReader.kindOf(
+                        container.cipherBlockSourceFactory,
+                        Uri.parse(uri),
+                        container.localVault.password.orEmpty(),
+                    )
+                }.getOrNull()
+            }
+            if (kind == null || kind == MediaKind.OTHER) {
+                Toast.makeText(context, t(R.string.browse_playable_media_file, displayName), Toast.LENGTH_SHORT).show()
+            } else {
+                launch(kind)
+            }
+        }
+    }
+
     // Once the names are decrypted, honour a queued playback.
     LaunchedEffect(state.displayNames, pendingPlay) {
         val target = pendingPlay ?: return@LaunchedEffect
         val resolved = state.displayNames[target.uri.toString()] ?: return@LaunchedEffect
         pendingPlay = null
-        if (MediaTypes.kindOf(resolved) == MediaKind.OTHER) {
-            Toast.makeText(context, t(R.string.browse_playable_media_file, resolved), Toast.LENGTH_SHORT).show()
-        } else {
-            onOpenPlayer(
-                target.uri.toString(),
-                resolved,
-                PlaybackSource.LOCAL,
-                state.treeUri.orEmpty(),
-            )
-        }
+        openAsMedia(target.uri.toString(), resolved, encrypted = true)
     }
 
     /** Runs [action] straight away when unlocked, otherwise asks for the password first. */
@@ -173,21 +211,12 @@ fun LocalScreen(
     /** Shared by the list row and the grid tile: play, or queue until unlocked. */
     fun openEntry(entry: LocalSkeStore.LocalEntry) {
         if (!entry.isSke) {
-            if (MediaTypes.kindOf(entry.name) == MediaKind.OTHER) {
-                Toast.makeText(context, t(R.string.browse_playable_media_file, entry.name), Toast.LENGTH_SHORT).show()
-            } else {
-                onOpenPlayer(entry.uri.toString(), entry.name, PlaybackSource.LOCAL, state.treeUri.orEmpty())
-            }
+            openAsMedia(entry.uri.toString(), entry.name, encrypted = false)
             return
         }
 
         if (unlocked) {
-            val resolved = viewModel.displayNameOf(entry)
-            if (MediaTypes.kindOf(resolved) == MediaKind.OTHER) {
-                Toast.makeText(context, t(R.string.browse_playable_media_file, resolved), Toast.LENGTH_SHORT).show()
-            } else {
-                onOpenPlayer(entry.uri.toString(), resolved, PlaybackSource.LOCAL, state.treeUri.orEmpty())
-            }
+            openAsMedia(entry.uri.toString(), viewModel.displayNameOf(entry), encrypted = true)
         } else {
             pendingPlay = entry
             showUnlockDialog = true

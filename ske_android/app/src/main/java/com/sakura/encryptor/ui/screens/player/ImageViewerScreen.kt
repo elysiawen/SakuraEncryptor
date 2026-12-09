@@ -33,10 +33,15 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.sakura.encryptor.ui.components.MetadataDialog
+import com.sakura.encryptor.ui.components.MetadataState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -114,6 +119,8 @@ fun ImageViewerScreen(
     var playlist by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
     var playlistIndex by remember { mutableIntStateOf(-1) }
     var showPlaylist by remember { mutableStateOf(false) }
+    // Metadata panel state; null means closed.
+    var metaState by remember { mutableStateOf<MetadataState?>(null) }
     var currentUri by remember { mutableStateOf(uri) }
     var currentName by remember { mutableStateOf(displayName) }
     val playerScope = rememberCoroutineScope()
@@ -619,6 +626,28 @@ fun ImageViewerScreen(
                         modifier = Modifier.padding(end = 14.dp),
                     )
                 }
+                // Deliberately outside the playlist check below: metadata is
+                // about this one container, and a single image has no playlist
+                // yet still has metadata worth showing.
+                if (password.isNotEmpty()) {
+                    IconButton(onClick = {
+                        metaState = MetadataState(loading = true)
+                        playerScope.launch {
+                            metaState = loadImageMetadata(
+                                container = container,
+                                uri = currentUri,
+                                password = password,
+                                displayName = currentName,
+                            )
+                        }
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = t(R.string.meta_action),
+                            tint = Color.White,
+                        )
+                    }
+                }
                 if (playlist.size > 1) {
                     IconButton(onClick = { toggleComicMode() }) {
                         Icon(
@@ -637,6 +666,10 @@ fun ImageViewerScreen(
                 }
             }
         }
+    }
+
+    if (metaState != null) {
+        MetadataDialog(state = metaState!!, onDismiss = { metaState = null })
     }
 
     if (showPlaylist) {
@@ -741,3 +774,35 @@ private data class ImagePageState(
     val bitmap: Bitmap?,
     val error: String?,
 )
+
+/**
+ * Read the container's metadata for the image viewer.
+ *
+ * Same job as the video player's, kept next to its caller because the two
+ * screens share nothing else. Runs off the main thread: it derives a key, which
+ * is deliberately slow, and touches storage.
+ */
+private suspend fun loadImageMetadata(
+    container: com.sakura.encryptor.AppContainer,
+    uri: String,
+    password: String,
+    displayName: String,
+): MetadataState = withContext(Dispatchers.IO) {
+    runCatching {
+        val factory = container.skeDataSourceFactory.blockSourceFactory()
+        val result = com.sakura.encryptor.core.player.MetadataReader.read(
+            factory,
+            android.net.Uri.parse(uri),
+            password,
+            displayName,
+        )
+        MetadataState(
+            stored = result.stored,
+            currentName = result.currentName,
+            currentSize = result.currentSize,
+            currentType = result.currentType,
+        )
+    }.getOrElse { err ->
+        MetadataState(error = err.message ?: err.javaClass.simpleName)
+    }
+}

@@ -146,6 +146,14 @@
         @close="menu.show = false"
       />
 
+      <MetadataDialog
+        :visible="meta.show"
+        :info="meta.info"
+        :loading="meta.loading"
+        :error="meta.error"
+        @close="meta.show = false"
+      />
+
       <PromptDialog
         :visible="mkdir.show"
         :title="$t('files.mkdirTitle')"
@@ -191,6 +199,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
+import MetadataDialog from '../components/MetadataDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import IconImage from '../components/IconImage.vue'
 import PromptDialog from '../components/PromptDialog.vue'
@@ -252,7 +261,7 @@ async function openFromQuery() {
     else await loadLocal('/')
 
     const entry = local.entries.find((item) => !item.isDir && item.name === file)
-    if (entry) activate(entry)
+    if (entry) await activate(entry)
     else toast(t('local.notFound', { file }), 'error')
   } catch (err) {
     toast(err.message, 'error')
@@ -375,7 +384,7 @@ function extendSelection(entry) {
 function onRowClick(event, entry) {
   if (!selectMode.value) {
     clearSelection()
-    activate(entry)
+    activate(entry).catch((err) => toast(err.message, 'error'))
     return
   }
 
@@ -401,7 +410,7 @@ function onKeydown(event) {
   }
 }
 
-function activate(entry) {
+async function activate(entry) {
   if (entry.isDir) {
     loadLocal(entry.path)
     return
@@ -410,22 +419,52 @@ function activate(entry) {
     toast(t('local.decryptFailed'), 'error')
     return
   }
-  if (!PLAYABLE_KINDS.has(entry.kind)) {
-    toast(t('local.unsupported'), 'error')
-    return
+
+  // The listing infers `kind` from the file name. That is a guess, and it is
+  // wrong for any container whose name was stripped or damaged — such a file is
+  // not "unsupported", it just no longer says what it holds. The container
+  // stores its own type, so ask it before refusing.
+  let kind = entry.kind
+  if (!PLAYABLE_KINDS.has(kind)) {
+    const probed = await probeKind(entry)
+    if (!PLAYABLE_KINDS.has(probed)) {
+      toast(t('local.unsupported'), 'error')
+      return
+    }
+    kind = probed
   }
 
   // The mini-playlist is the current folder filtered to the same media kind, so
   // an album of songs or a season of episodes plays through without re-picking.
   // Plain files are included: the media registry passes them through as-is.
   const playlist = local.entries
-    .filter((item) => playableEntry(item) && item.kind === entry.kind)
+    .filter((item) => playableEntry(item) && item.kind === kind)
     .map((item) => ({ mode: 'local', path: item.path, name: item.name, kind: item.kind }))
   const index = playlist.findIndex((item) => item.path === entry.path)
 
-  const item = { mode: 'local', path: entry.path, name: entry.name, kind: entry.kind }
+  const item = { mode: 'local', path: entry.path, name: entry.name, kind }
 
   playEntry(item, { playlist, index }).catch((err) => toast(err.message, 'error'))
+}
+
+/**
+ * The kind the container itself reports, or `entry.kind` when it cannot be read.
+ *
+ * Costs one short read of the header plus the metadata block; the session is
+ * closed again immediately. A failure leaves the caller's name-based verdict
+ * standing, so an unreadable file still reports "unsupported" rather than
+ * hanging on a probe.
+ */
+async function probeKind(entry) {
+  try {
+    const res = await window.ske.media.probeKind({
+      target: entry.path,
+      name: entry.name,
+    })
+    return res?.kind || entry.kind
+  } catch {
+    return entry.kind
+  }
 }
 
 async function download(entry) {
@@ -473,6 +512,10 @@ function downloadSelected() {
 // Same gesture and option set as the cloud library, applied to the directory on
 // disk: new folder on the background, open/download/rename/delete on an entry.
 const menu = reactive({ show: false, x: 0, y: 0, items: [] })
+
+// The metadata panel: info is null until the read finishes, and stays null
+// when the container carries no block (which is a valid answer, not an error).
+const meta = reactive({ show: false, loading: false, error: '', info: null })
 const MENU_WIDTH = 184
 const MENU_ITEM_HEIGHT = 32
 /** A hairline plus its margins; only the menu's own bounds calculation needs it. */
@@ -562,9 +605,49 @@ function buildMenu(entry, players = []) {
     )
   }
 
+  // Metadata is only meaningful for a container, and only once the key check
+  // has passed — a locked entry cannot be read at all. Folders are excluded
+  // even though their names are encrypted too: a folder is not a container and
+  // has no body, so there is nothing inside it to describe.
+  const inspect = []
+  if (!entry.isDir && entry.encrypted && !entry.locked) {
+    inspect.push({
+      label: t('meta.action'),
+      icon: '🏷️',
+      action: () => openMetadata(entry),
+    })
+  }
+
   const destroy = [{ label: t('common.delete'), icon: '🗑️', danger: true, action: () => openDelete(entry) }]
 
-  return grouped([file, playback, destroy])
+  return grouped([file, playback, inspect, destroy])
+}
+
+/**
+ * Show what a container says about itself.
+ *
+ * The session is opened just long enough to read the block: the password stays
+ * in the main process, and the block sits inside the encrypted region, so there
+ * is nothing to read without one. Closing straight after keeps a decrypted
+ * block cache from outliving a dialog that may never be reopened.
+ */
+async function openMetadata(entry) {
+  meta.show = true
+  meta.loading = true
+  meta.error = ''
+  meta.info = null
+
+  let id = ''
+  try {
+    const opened = await window.ske.local.play({ path: entry.path, name: entry.name })
+    id = opened.id
+    meta.info = await window.ske.media.metadata(id)
+  } catch (err) {
+    meta.error = err?.message || String(err)
+  } finally {
+    meta.loading = false
+    if (id) await window.ske.media.close(id).catch(() => {})
+  }
 }
 
 /**

@@ -141,6 +141,11 @@ class SkeBlockReader(
         /**
          * Read and parse the header (plus the thumbnail envelope) from a
          * source that is already open.
+         *
+         * Goes through `parseContainer` so a metadata block shifts the body
+         * offset. Parsing the probe alone leaves it at the fixed 99 bytes, and
+         * the block then decrypts as the first body block — which fails the GCM
+         * check and is reported as a wrong password.
          */
         fun readHeader(source: CipherBlockSource): SkeHeader {
             val bytes = ByteArray(SkeFormat.PROBE_SIZE)
@@ -152,7 +157,22 @@ class SkeBlockReader(
                 position += chunk
             }
             val filled = minOf(position, SkeFormat.PROBE_SIZE.toLong()).toInt()
-            return SkeHeader.parse(bytes.copyOf(filled))
+            return SkeHeader.parseContainer(bytes.copyOf(filled)) { offset, length ->
+                readRange(source, offset, length)
+            }
+        }
+
+        /** Read exactly [length] bytes at [offset], stopping short at EOF. */
+        private fun readRange(source: CipherBlockSource, offset: Long, length: Int): ByteArray {
+            if (length <= 0) return ByteArray(0)
+            val out = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val chunk = source.read(offset + read, out, read, length - read)
+                if (chunk <= 0) break
+                read += chunk
+            }
+            return if (read == length) out else out.copyOf(read)
         }
     }
 }
