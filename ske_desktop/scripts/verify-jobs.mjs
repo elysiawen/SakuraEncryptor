@@ -77,6 +77,14 @@ const { id } = queue.add({
 })
 
 await waitFor(
+  () => ['ready', 'blocked', 'failed', 'cancelled'].includes(queue.jobs.get(id)?.status),
+  `扫描完成 state=${queue.jobs.get(id)?.status}`,
+)
+
+// The queue stages rather than autostarts, so the run has to be asked for.
+queue.start(id)
+
+await waitFor(
   () => ['done', 'failed', 'cancelled'].includes(queue.jobs.get(id)?.status),
   `首任务 state=${queue.jobs.get(id)?.status}`,
 )
@@ -148,6 +156,8 @@ const first = serialQueue.add({
   nameKey: deriveNameKey(password),
   thumbnails: false,
 })
+await waitFor(() => serialQueue.jobs.get(first.id)?.status === 'ready', '首个任务暂存完成')
+serialQueue.start(first.id)
 await waitFor(() => serialQueue.jobs.get(first.id)?.status === 'running', '首个任务开始')
 
 const second = serialQueue.add({
@@ -157,6 +167,9 @@ const second = serialQueue.add({
   nameKey: deriveNameKey(password),
   thumbnails: false,
 })
+// Staged, not queued: the queue only holds a slot request once it is started.
+await waitFor(() => serialQueue.jobs.get(second.id)?.status === 'ready', '第二个任务暂存完成')
+serialQueue.start(second.id)
 await waitFor(() => serialQueue.jobs.get(second.id)?.status === 'queued', '第二个任务排队')
 
 serialQueue.cancel(second.id)

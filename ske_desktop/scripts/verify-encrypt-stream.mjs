@@ -1,18 +1,17 @@
 /**
- * Verifies the encrypt queue's block-and-choose flow.
+ * Verifies the encrypt queue's staging model.
  *
  *   node scripts/verify-encrypt-stream.mjs
  *
- * When the scan finds a source that will not stream, the job stops in `blocked`
- * rather than guessing. Both answers are legitimate — encrypting as-is suits
- * local use, re-encoding suits the web player — so the user picks, and the job
- * then does exactly that:
+ * The queue is a staging area, not an autostart list. Adding a source scans it
+ * and parks the row; nothing encrypts until the user presses start. That makes
+ * three things worth testing that the old autostart flow could not express:
  *
- *   `encrypt`   → the container holds the source bytes, unchanged
- *   `transcode` → the container holds a re-encoded, streamable MP4
- *
- * The second case is the one worth testing end to end: it proves the transcode
- * actually feeds the writer, and that the temporary file is cleaned up.
+ *   staging      — a source lands in `ready` and stays there
+ *   blocking     — an unplayable source lands in `blocked` with its reasons
+ *   deciding     — the re-encode choice is recorded, and still does not start
+ *   starting     — only then does anything encrypt, per row or all at once
+ *   covers       — a cover is per row, and fixed once the row starts
  */
 import fsp from 'node:fs/promises'
 import os from 'node:os'
@@ -25,6 +24,7 @@ import { inspectVideo } from '../src/main/streamability.js'
 import { resolveTools } from '../src/main/thumbnails.js'
 
 const run = promisify(execFile)
+const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.slice(1)), '..', '..')
 
 let checks = 0
 let failures = 0
@@ -38,7 +38,20 @@ function check(label, condition, detail = '') {
   console.error(`  FAIL ${label}${detail ? `\n       ${detail}` : ''}`)
 }
 
-const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.slice(1)), '..', '..')
+/** Poll a job until `done` accepts it, or the deadline passes. */
+async function waitFor(queue, id, done, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const job = queue.snapshot().find((entry) => entry.id === id)
+    if (job && done(job)) return job
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  return queue.snapshot().find((entry) => entry.id === id) || null
+}
+
+/** Wait until the scan has finished, whatever it concluded. */
+const settled = (job) => ['ready', 'blocked', 'failed', 'cancelled'].includes(job.status)
+const finished = (job) => ['done', 'failed', 'cancelled'].includes(job.status)
 
 /**
  * Decrypt a container with the Python reference implementation.
@@ -76,16 +89,6 @@ async function pythonDecrypt(containerPath, outPath, password = 'pw') {
   }
 }
 
-/** Wait until the job satisfies `done`, or the deadline passes. */async function waitFor(queue, id, done = (job) => ['done', 'failed', 'cancelled'].includes(job.status), timeoutMs = 60000) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const job = queue.snapshot().find((entry) => entry.id === id)
-    if (job && done(job)) return job
-    await new Promise((resolve) => setTimeout(resolve, 40))
-  }
-  return queue.snapshot().find((entry) => entry.id === id) || null
-}
-
 const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ske-enc-stream-'))
 
 try {
@@ -116,66 +119,101 @@ try {
   const dest = path.join(tmp, 'out')
   await fsp.mkdir(dest, { recursive: true })
 
+  const cover = path.join(tmp, 'cover.jpg')
+  await run(tools.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=600x600:d=1', '-frames:v', '1', cover])
+
   const makeQueue = () => new JobQueue({ maxConcurrent: 1, onUpdate: () => {} })
+  const add = (queue, srcPath, extra = {}) => queue.add({
+    srcPath, destDir: dest, password: 'pw',
+    nameKey: Buffer.alloc(32, 7), thumbnails: false, ...extra,
+  })
 
-  // --- a playable file never blocks -----------------------------------
-  console.log('— 可播放的文件直接进队列 —')
+  // --- a clean source stages and waits ---------------------------------
+  console.log('— 可播放的文件只进队列，不自动开始 —')
 
   {
     const queue = makeQueue()
-    const { id } = queue.add({
-      srcPath: good, destDir: dest, password: 'pw',
-      nameKey: Buffer.alloc(32, 7), thumbnails: false,
-    })
-    const job = await waitFor(queue, id)
-    check('跑完了，没有停在 blocked', job?.status === 'done', job?.status)
-    check('没有 streamIssue', !job?.streamIssue, JSON.stringify(job?.streamIssue))
+    const { id } = add(queue, good)
+    const job = await waitFor(queue, id, settled)
+    check('停在 ready', job?.status === 'ready', job?.status)
+    check('  没有 streamIssues', !job?.streamIssues?.length, JSON.stringify(job?.streamIssues))
+    check('  一个字节都没加密', !job?.doneBytes && job?.doneFiles === 0, `${job?.doneBytes}`)
+
+    // Give it a moment to prove nothing kicks off on its own.
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const still = queue.snapshot().find((entry) => entry.id === id)
+    check('  等了一会儿还是没开始', still?.status === 'ready', still?.status)
+
+    queue.start(id)
+    const doneJob = await waitFor(queue, id, finished)
+    check('  点开始后完成', doneJob?.status === 'done', `${doneJob?.status} ${doneJob?.error || ''}`)
   }
 
-  // --- an unplayable file stops and asks ------------------------------
+  // --- an unplayable source stages as blocked --------------------------
   console.log('')
-  console.log('— 不能播放的文件停下来等选择 —')
+  console.log('— 播放不了的文件停在 blocked，并列出原因 —')
 
   {
     const queue = makeQueue()
-    const { id } = queue.add({
-      srcPath: frag, destDir: dest, password: 'pw',
-      nameKey: Buffer.alloc(32, 7), thumbnails: false,
-    })
-    const job = await waitFor(queue, id, (j) => j.status === 'blocked')
+    const { id } = add(queue, frag)
+    const job = await waitFor(queue, id, settled)
     check('停在 blocked', job?.status === 'blocked', job?.status)
-    check('  报出 fragmented', job?.streamIssue?.reason === 'fragmented', JSON.stringify(job?.streamIssue))
-    check('  还没有产出文件', !job?.doneBytes)
-
-    const after = queue.chooseStreamAction(id, 'cancel')
-    const cancelled = after.find((entry) => entry.id === id)
-    check('可以取消', cancelled?.status === 'cancelled', cancelled?.status)
+    check('  列出 fragmented', job?.streamIssues?.[0]?.reason === 'fragmented', JSON.stringify(job?.streamIssues))
+    check('  带文件名', job?.streamIssues?.[0]?.name === 'frag.mp4', job?.streamIssues?.[0]?.name)
+    check('  还没开始', !job?.doneBytes)
   }
 
-  // --- "encrypt anyway" keeps the source bytes ------------------------
+  // --- recording a choice does not start anything ----------------------
+  console.log('')
+  console.log('— 选择转码只是记录，不会自动开始 —')
+
+  {
+    const queue = makeQueue()
+    const { id } = add(queue, frag)
+    await waitFor(queue, id, settled)
+
+    queue.setStreamAction(id, 'transcode')
+    const afterChoice = queue.snapshot().find((entry) => entry.id === id)
+    // Per-file now, keyed by path: a folder can mix answers.
+    const choice = afterChoice?.streamActions?.[frag]
+    check('记录了 transcode', choice === 'transcode', choice)
+    check('  状态仍是 blocked', afterChoice?.status === 'blocked', afterChoice?.status)
+    check('  仍然没开始', !afterChoice?.doneBytes)
+  }
+
+  // --- "encrypt as-is" keeps the source bytes --------------------------
   console.log('')
   console.log('— 照常加密：容器里是原始字节 —')
 
   {
     const queue = makeQueue()
-    const { id } = queue.add({
-      srcPath: mkv, destDir: dest, password: 'pw',
-      nameKey: Buffer.alloc(32, 7), thumbnails: false,
-    })
-    const blockedJob = await waitFor(queue, id, (j) => j.status === 'blocked')
-    check('MKV 停在 blocked', blockedJob?.status === 'blocked', blockedJob?.status)
+    const { id } = add(queue, mkv)
+    await waitFor(queue, id, settled)
+    queue.setStreamAction(id, 'encrypt')
+    queue.start(id)
+    const job = await waitFor(queue, id, finished)
+    check('完成', job?.status === 'done', `${job?.status} ${job?.error || ''}`)
+    check('  选择是 encrypt', job?.streamActions?.[mkv] === 'encrypt', job?.streamActions?.[mkv])
 
-    queue.chooseStreamAction(id, 'encrypt')
-    const job = await waitFor(queue, id)
-    check('照常加密完成', job?.status === 'done', `${job?.status} ${job?.error || ''}`)
-    check('  没有走转码', job?.streamAction === 'encrypt')
+    const containers = (await fsp.readdir(dest)).filter((name) => name.endsWith('.ske'))
+    check('  产出了容器', containers.length > 0, containers.join(','))
 
-    // Decrypt and compare: the container must hold the MKV bytes untouched.
-    const out = await fsp.readdir(dest)
-    check('  产出了容器', out.some((name) => name.endsWith('.ske')))
+    // A re-mux would have changed the bytes; the source must survive intact.
+    const mkvSha = (await import('node:crypto')).createHash('sha256')
+      .update(await fsp.readFile(mkv)).digest('hex')
+    const target = containers.find((name) => name.includes('movie'))
+    if (target) {
+      const plain = await pythonDecrypt(path.join(dest, target), path.join(tmp, 'plain-mkv.mkv'))
+      if (plain) {
+        const plainSha = (await import('node:crypto')).createHash('sha256').update(plain).digest('hex')
+        check('  明文就是原始 MKV 字节', plainSha === mkvSha)
+      } else {
+        console.log('  note 没有 Python 参考实现，跳过明文比对')
+      }
+    }
   }
 
-  // --- "transcode first" produces a playable container ----------------
+  // --- "transcode first" produces a playable container -----------------
   console.log('')
   console.log('— 转码后加密：容器里是可播放的 MP4 —')
 
@@ -188,24 +226,20 @@ try {
       srcPath: frag, destDir: fragDest, password: 'pw',
       nameKey: Buffer.alloc(32, 7), thumbnails: false,
     })
-    const blockedJob = await waitFor(queue, id, (j) => j.status === 'blocked')
-    check('分片 MP4 停在 blocked', blockedJob?.status === 'blocked', blockedJob?.status)
+    await waitFor(queue, id, settled)
 
-    queue.chooseStreamAction(id, 'transcode')
-    const job = await waitFor(queue, id, (j) => ['done', 'failed', 'cancelled'].includes(j.status), 90000)
-    check('转码后加密完成', job?.status === 'done', `${job?.status} ${job?.error || ''}`)
-    check('  记录了选择', job?.streamAction === 'transcode', job?.streamAction)
-    check('  转码阶段结束（phase 已清空）', !job?.phase, job?.phase)
+    queue.setStreamAction(id, 'transcode')
+    queue.start(id)
+    const job = await waitFor(queue, id, finished, 120000)
+    check('完成', job?.status === 'done', `${job?.status} ${job?.error || ''}`)
+    check('  转码阶段已结束', !job?.phase, job?.phase)
 
     const containers = (await fsp.readdir(fragDest)).filter((name) => name.endsWith('.ske'))
     check('  产出了容器', containers.length === 1, containers.join(','))
 
-    // The temporary transcode must not be left beside the source.
     const leftovers = (await fsp.readdir(tmp)).filter((name) => name.startsWith('.ske-transcode-'))
     check('  临时文件已清理', leftovers.length === 0, leftovers.join(','))
 
-    // Decrypt and probe: this is the assertion that matters. The container has
-    // to hold a playable MP4, not the fragmented source.
     const plainPath = path.join(tmp, 'decrypted.mp4')
     const plain = await pythonDecrypt(path.join(fragDest, containers[0]), plainPath)
     if (plain) {
@@ -217,35 +251,89 @@ try {
     }
   }
 
-  // --- the switch turns the whole thing off ---------------------------
+  // --- the switch turns the whole check off ---------------------------
   console.log('')
-  console.log('— 关掉开关后完全不检查 —')
+  console.log('— 关掉检查后直接进 ready —')
 
   {
     const queue = makeQueue()
-    const { id } = queue.add({
-      srcPath: frag, destDir: dest, password: 'pw',
-      nameKey: Buffer.alloc(32, 7), thumbnails: false, streamCheck: false,
-    })
-    const job = await waitFor(queue, id)
-    check('不检查就直接跑完', job?.status === 'done', `${job?.status} ${job?.error || ''}`)
-    check('  没有 streamIssue', !job?.streamIssue, JSON.stringify(job?.streamIssue))
+    const { id } = add(queue, frag, { streamCheck: false })
+    const job = await waitFor(queue, id, settled)
+    check('没有 issues', !job?.streamIssues?.length, JSON.stringify(job?.streamIssues))
+    check('  直接 ready', job?.status === 'ready', job?.status)
   }
 
-  // --- choosing on a job that is not waiting is a clear error ---------
+  // --- covers are per row, and fixed once started ---------------------
   console.log('')
-  console.log('— 对没有等待的任务提交选择会报错 —')
+  console.log('— 封面是每个任务各自的 —')
 
   {
     const queue = makeQueue()
-    const { id } = queue.add({
-      srcPath: good, destDir: dest, password: 'pw',
-      nameKey: Buffer.alloc(32, 7), thumbnails: false,
-    })
-    await waitFor(queue, id)
+    const first = add(queue, good).id
+    const second = add(queue, mkv).id
+    await waitFor(queue, first, settled)
+    await waitFor(queue, second, settled)
+
+    queue.setCover(first, cover)
+    let snap = queue.snapshot()
+    check('第一行拿到封面', snap.find((j) => j.id === first)?.hasCover === true)
+    check('  第二行没有封面', snap.find((j) => j.id === second)?.hasCover === false)
+
+    queue.setCover(first, null)
+    snap = queue.snapshot()
+    check('可以清掉封面', snap.find((j) => j.id === first)?.hasCover === false)
+
+    // Once started, the cover is fixed: the row is no longer a staging row.
+    queue.start(second)
     let threw = false
     try {
-      queue.chooseStreamAction(id, 'encrypt')
+      queue.setCover(second, cover)
+    } catch {
+      threw = true
+    }
+    check('开始后不能再改封面', threw === true)
+    await waitFor(queue, second, finished)
+  }
+
+  // --- startAll picks up everything staged ----------------------------
+  console.log('')
+  console.log('— 全部开始 —')
+
+  {
+    const allDest = path.join(tmp, 'out-all')
+    await fsp.mkdir(allDest, { recursive: true })
+    const queue = makeQueue()
+    const ids = [
+      queue.add({ srcPath: good, destDir: allDest, password: 'pw', nameKey: Buffer.alloc(32, 7), thumbnails: false }).id,
+      queue.add({ srcPath: mkv, destDir: allDest, password: 'pw', nameKey: Buffer.alloc(32, 7), thumbnails: false }).id,
+    ]
+    for (const id of ids) await waitFor(queue, id, settled)
+
+    const { started } = queue.startAll()
+    check('两个都被启动', started === 2, String(started))
+    for (const id of ids) {
+      const job = await waitFor(queue, id, finished)
+      check(`  ${job?.name} 完成`, job?.status === 'done', `${job?.status} ${job?.error || ''}`)
+    }
+
+    const again = queue.startAll()
+    check('再点一次没有可启动的', again.started === 0, String(again.started))
+  }
+
+  // --- starting a row that already ran is a clear error ---------------
+  console.log('')
+  console.log('— 对已经跑完的任务再点开始会报错 —')
+
+  {
+    const queue = makeQueue()
+    const { id } = add(queue, good)
+    await waitFor(queue, id, settled)
+    queue.start(id)
+    await waitFor(queue, id, finished)
+
+    let threw = false
+    try {
+      queue.start(id)
     } catch {
       threw = true
     }

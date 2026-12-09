@@ -14,6 +14,7 @@
     "verify:container": "node scripts/verify-container.mjs",
     "verify:cover": "node scripts/verify-cover.mjs",
     "verify:cover-queue": "node scripts/verify-cover-queue.mjs",
+    "verify:cover-folder": "node scripts/verify-cover-folder.mjs",
     "verify:downloads": "electron scripts/verify-downloads.mjs",
     "verify:encrypt-stream": "node scripts/verify-encrypt-stream.mjs",
     "verify:fragmented": "node scripts/verify-fragmented.mjs",

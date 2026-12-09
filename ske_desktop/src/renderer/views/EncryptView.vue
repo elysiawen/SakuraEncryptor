@@ -64,25 +64,6 @@
         />
       </div>
 
-      <div class="field cover-field">
-        <label>{{ $t('encrypt.cover') }}</label>
-        <div class="row">
-          <input
-            class="grow"
-            :value="coverPath"
-            readonly
-            :placeholder="$t('encrypt.coverPlaceholder')"
-          />
-          <button class="ghost" type="button" @click="pickCover">
-            {{ $t('encrypt.coverChoose') }}
-          </button>
-          <button v-if="coverPath" class="ghost" type="button" @click="clearCover">
-            {{ $t('encrypt.coverClear') }}
-          </button>
-        </div>
-        <span class="meta">{{ $t('encrypt.coverHint') }}</span>
-      </div>
-
       <!-- A switch, not a per-drop dialog: the check never blocks anything by
            itself, so asking before every batch was pure friction. On: an
            unplayable source stops in the queue and waits for a choice. Off:
@@ -124,9 +105,21 @@
     <section v-if="mode === 'files'" class="card">
       <div class="row between">
         <h3 style="margin: 0">{{ $t('encrypt.queue') }}</h3>
-        <span class="badge">
-          {{ $t('encrypt.queueCount', { running: runningCount, total: jobs.items.length }) }}
-        </span>
+        <div class="row" style="gap: 8px">
+          <span class="badge">
+            {{ $t('encrypt.queueCount', { running: runningCount, total: jobs.items.length }) }}
+          </span>
+          <!-- Nothing starts on its own: the queue is a staging area, and a
+               re-encode decision should not be made by a timer. -->
+          <button
+            v-if="stagedCount"
+            class="primary"
+            type="button"
+            @click="startAll"
+          >
+            {{ $t('encrypt.startAll', { count: stagedCount }) }}
+          </button>
+        </div>
       </div>
 
       <p v-if="!jobs.items.length" class="hint" style="margin: 12px 0 0">
@@ -149,11 +142,32 @@
             </button>
           </div>
 
-          <div class="bar">
-            <div class="fill" :class="{ failed: job.status === 'failed' }" :style="{ width: percent(job) + '%' }" />
+          <!-- Scanning has no denominator worth trusting: the tree has not been
+               counted, and counting it first would double the walk. A sweep says
+               "working", and the counters beside it say what has been found. -->
+          <div v-if="job.status === 'scanning'" class="bar scanning">
+            <div class="fill" />
           </div>
 
-          <div class="job-meta">
+          <div v-else-if="!isStaged(job)" class="bar">
+            <div
+              class="fill"
+              :class="{ failed: job.status === 'failed' }"
+              :style="{ width: percent(job) + '%' }"
+            />
+          </div>
+          <div v-if="job.status === 'scanning'" class="job-meta">
+            <span v-if="job.scanFiles">
+              {{ $t('encrypt.scanFound', { count: job.scanFiles }) }}
+            </span>
+            <span v-if="job.scanBytes" class="mono">{{ formatSize(job.scanBytes) }}</span>
+            <span v-if="job.probeTotal" class="mono">
+              {{ $t('encrypt.probeProgress', { done: job.probeDone, total: job.probeTotal }) }}
+            </span>
+            <span v-if="job.currentFile" class="current" :title="job.currentFile">{{ job.currentFile }}</span>
+          </div>
+
+          <div v-else-if="!isStaged(job)" class="job-meta">
             <span class="mono">{{ percent(job) }}%</span>
             <span v-if="job.totalFiles > 1">
               {{ $t('encrypt.fileProgress', { done: job.doneFiles, total: job.totalFiles }) }}
@@ -162,26 +176,63 @@
             <span v-if="job.error" class="err">{{ job.error }}</span>
           </div>
 
-          <!-- The scan found a source that will not stream, so the job waits
-               here instead of guessing. Both answers are reasonable: encrypting
-               as-is suits local use, re-encoding suits the web player. -->
-          <div v-if="job.status === 'blocked'" class="stream-issue">
-            <p class="issue-text">
-              {{ $t('encrypt.streamIssue') }}
-              <span class="why">{{ streamReason(job.streamIssue) }}</span>
-            </p>
-            <div class="issue-actions">
-              <button class="ghost sm" type="button" @click="chooseStream(job, 'encrypt')">
-                {{ $t('encrypt.streamEncryptAnyway') }}
+          <!-- A staged row shows what it will do instead of an empty bar: the
+               file count and total size are the useful facts before it runs. -->
+          <div v-else class="job-meta">
+            <span v-if="job.totalFiles > 1">
+              {{ $t('encrypt.fileCount', { count: job.totalFiles }) }}
+            </span>
+            <span v-if="job.totalBytes" class="mono">{{ formatSize(job.totalBytes) }}</span>
+          </div>
+
+          <!-- Per-row controls, only while the row is still staged: a cover is a
+               per-file choice, so picking one here must not stamp the rest. -->
+          <div v-if="isStaged(job)" class="row job-actions">
+            <!-- A folder has no single cover to pick: it opens the file list
+                 instead, where each file gets its own. -->
+            <template v-if="job.coverables?.length">
+              <button class="ghost sm" type="button" @click="openCovers(job)">
+                {{ $t('encrypt.coverPerFile', { count: job.coverables.length }) }}
               </button>
-              <button class="primary sm" type="button" @click="chooseStream(job, 'transcode')">
-                {{ $t('encrypt.streamTranscode') }}
+              <span v-if="coverCount(job)" class="meta">
+                {{ $t('encrypt.coverChosen', { count: coverCount(job) }) }}
+              </span>
+            </template>
+            <template v-else-if="job.coverable">
+              <button class="ghost sm" type="button" @click="pickJobCover(job)">
+                {{ job.coverPath ? $t('encrypt.coverChange') : $t('encrypt.coverChoose') }}
               </button>
-            </div>
+              <button
+                v-if="job.coverPath"
+                class="ghost sm"
+                type="button"
+                @click="clearJobCover(job)"
+              >
+                {{ $t('encrypt.coverClear') }}
+              </button>
+            </template>
+            <!-- The scan found sources that will not stream. One button opens a
+                 window that lists them, because a single job-wide answer cannot
+                 say "these three yes, that one no". -->
+            <button
+              v-if="job.streamIssues?.length"
+              class="ghost sm"
+              type="button"
+              @click="openTranscode(job)"
+            >
+              {{ $t('encrypt.streamChoose', { count: job.streamIssues.length }) }}
+            </button>
+            <span v-if="transcodeCount(job)" class="meta">
+              {{ $t('encrypt.transcodeSummary', { count: transcodeCount(job) }) }}
+            </span>
+            <button class="primary sm" type="button" @click="start(job)">
+              {{ $t('encrypt.startOne') }}
+            </button>
           </div>
         </li>
       </ul>
     </section>
+
 
     <section v-else class="card">
       <div class="field">
@@ -240,6 +291,22 @@
         <textarea class="result mono" :value="textOutput" rows="6" readonly />
       </div>
     </section>
+
+    <!-- Both lists live in their own windows. Inline, a folder of three hundred
+         episodes pushed the row's own controls off the panel and turned the
+         queue into a wall of filenames. -->
+    <CoverDialog
+      :visible="!!coverJob"
+      :job="coverJob"
+      @cancel="coverJob = null"
+      @changed="onDialogChanged"
+    />
+    <TranscodeDialog
+      :visible="!!transcodeJob"
+      :job="transcodeJob"
+      @cancel="transcodeJob = null"
+      @changed="onDialogChanged"
+    />
   </div>
 </template>
 
@@ -247,14 +314,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { attempt, patchSettings, session, toast } from '../state/session.js'
 import { t } from '../i18n.js'
+import CoverDialog from '../components/CoverDialog.vue'
+import TranscodeDialog from '../components/TranscodeDialog.vue'
 import {
   activeCount,
   addJob,
   cancelJob,
-  chooseStreamAction,
   clearFinished,
   jobs,
   percent,
+  setJobCover,
+  stagedCount as stagedJobCount,
+  startAllJobs,
+  startJob,
   subscribeJobs,
   unsubscribeJobs,
 } from '../state/jobs.js'
@@ -275,24 +347,6 @@ const streamCheck = computed({
     attempt(() => patchSettings({ encrypt: { skipStreamCheck: !value } }))
   },
 })
-
-/**
- * A cover the user picked for the next single-file job.
- *
- * One image cannot speak for a folder of videos, so this stays attached to a
- * single file drop: `enqueue` passes it only when exactly one path is going in,
- * and clears it afterwards so the next batch samples as usual.
- */
-const coverPath = ref('')
-
-async function pickCover() {
-  const res = await window.ske.dialog.pickCover()
-  if (res?.ok && res.path) coverPath.value = res.path
-}
-
-function clearCover() {
-  coverPath.value = ''
-}
 
 // Two workspaces in one page: file containers and short text tokens.
 const mode = ref('files')
@@ -336,6 +390,8 @@ async function copyResult() {
 }
 
 const runningCount = computed(() => activeCount())
+/** Rows waiting to be started, for the "start all" button. */
+const stagedCount = computed(() => stagedJobCount())
 const finishedCount = computed(
   () => jobs.items.filter((job) => ['done', 'failed', 'cancelled'].includes(job.status)).length,
 )
@@ -344,24 +400,43 @@ onMounted(subscribeJobs)
 onUnmounted(unsubscribeJobs)
 
 function isActive(job) {
-  return ['scanning', 'queued', 'running'].includes(job.status)
+  return ['scanning', 'ready', 'blocked', 'queued', 'running'].includes(job.status)
+}
+
+/** Still in the staging area: the user can still change cover or start it. */
+function isStaged(job) {
+  return ['ready', 'blocked'].includes(job.status)
+}
+
+/** Human-readable byte size, for the staged rows that have no progress yet. */
+function formatSize(bytes) {
+  if (!bytes) return ''
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value < 10 && unit > 0 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
 }
 
 function statusLabel(job) {
   switch (job.status) {
     case 'scanning':
       return t('encrypt.statusScanning')
+    case 'ready':
+      return t('encrypt.statusReady')
     case 'blocked':
+      // Waiting on a decision about re-encoding, not on a worker slot.
       return t('encrypt.statusBlocked')
     case 'queued':
       // A job that was told to re-encode says so while it waits for a slot.
-      return job.streamAction === 'transcode'
+      return transcodeCount(job)
         ? t('encrypt.statusQueuedTranscode')
         : t('encrypt.statusQueued')
     case 'running':
-      if (job.phase === 'transcoding' || job.streamAction === 'transcode') {
-        return t('encrypt.statusTranscoding')
-      }
+      if (job.phase === 'transcoding') return t('encrypt.statusTranscoding')
       return t('encrypt.statusRunning')
     case 'done':
       return t('encrypt.statusDone')
@@ -372,14 +447,96 @@ function statusLabel(job) {
   }
 }
 
-/** Answer a blocked job: encrypt as it is, or re-encode first. */
-async function chooseStream(job, action) {
+async function start(job) {
   try {
-    await chooseStreamAction(job.id, action)
+    await startJob(job.id)
   } catch (err) {
     toast(err.message, 'error')
   }
 }
+
+async function startAll() {
+  try {
+    const count = await startAllJobs()
+    if (count) toast(t('encrypt.startedCount', { count }), 'ok')
+  } catch (err) {
+    toast(err.message, 'error')
+  }
+}
+
+/**
+ * Pick a cover for one queued row.
+ *
+ * Per row rather than per batch: the queue holds unrelated files, and one image
+ * should not silently become the preview for all of them.
+ */
+async function pickJobCover(job) {
+  const res = await window.ske.dialog.pickCover()
+  if (!res?.ok || !res.path) return
+  try {
+    await setJobCover(job.id, res.path)
+  } catch (err) {
+    toast(err.message, 'error')
+  }
+}
+
+async function clearJobCover(job) {
+  try {
+    await setJobCover(job.id, null)
+  } catch (err) {
+    toast(err.message, 'error')
+  }
+}
+
+/**
+ * The row whose cover window is open, and the one whose transcode window is.
+ *
+ * Both used to be inline lists inside the queue row, which pushed the row's own
+ * controls off the bottom of the panel and made the queue grow with the number
+ * of files. A dialog keeps the queue scannable and gives the list its own space.
+ */
+const coverJob = ref(null)
+const transcodeJob = ref(null)
+
+/**
+ * Re-read the row from the queue after a dialog changes it.
+ *
+ * The dialogs call the main process through `state/jobs.js`, which replaces
+ * `jobs.items` wholesale. Re-pointing the open dialog at the new object is what
+ * makes the change show up without closing and reopening it.
+ */
+function onDialogChanged() {
+  // The id is read before the lookup, because the lookup may clear the ref and
+  // reading `.id` off null is how this throws instead of refreshing.
+  const coverId = coverJob.value?.id
+  if (coverId) {
+    coverJob.value = jobs.items.find((j) => j.id === coverId) || null
+  }
+  const transcodeId = transcodeJob.value?.id
+  if (transcodeId) {
+    transcodeJob.value = jobs.items.find((j) => j.id === transcodeId) || null
+  }
+}
+
+function openCovers(job) {
+  coverJob.value = job
+}
+
+function openTranscode(job) {
+  transcodeJob.value = job
+}
+
+/** How many files in this row already have a cover, for the row's summary. */
+function coverCount(job) {
+  return (job.coverables || []).filter((file) => file.hasCover).length
+}
+
+/** How many flagged files the user asked to re-encode, for the row's summary. */
+function transcodeCount(job) {
+  const actions = job.streamActions || {}
+  return (job.streamIssues || []).filter((issue) => actions[issue.path] === 'transcode').length
+}
+
 
 function statusClass(job) {
   if (job.status === 'done') return 'ok'
@@ -431,22 +588,16 @@ async function enqueue(paths) {
 
   let queued = 0
   // A cover only makes sense for a single file: a folder job samples each video
-  // on its own, and one image would silently stand in for all of them.
-  const cover = paths.length === 1 ? coverPath.value || null : null
-
-  if (coverPath.value && paths.length > 1) {
-    toast(t('encrypt.coverSingleOnly'), 'error')
-  }
-
   for (const srcPath of paths) {
     try {
-      // Previews are not optional: the main process decides that, and a job
-      // fails loudly if the bundled ffmpeg is unavailable.
+      // Adding stages the row: the scan runs, then the job waits for the user
+      // to press encrypt. Nothing starts on its own.
+      //
+      // No cover is passed here: it is chosen per row, once the row exists.
       await addJob({
         srcPath,
         destDir: outputDir.value,
         password: password.value || '',
-        coverPath: cover,
       })
       queued += 1
     } catch (err) {
@@ -454,10 +605,7 @@ async function enqueue(paths) {
     }
   }
 
-  // The cover belongs to that one drop; a later batch starts from scratch.
-  if (cover) coverPath.value = ''
-
-  if (queued) toast(t('encrypt.queued', { count: queued }), 'ok')
+  if (queued) toast(t('encrypt.staged', { count: queued }), 'ok')
 }
 
 async function pickFiles() {
@@ -505,11 +653,6 @@ async function clear() {
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 4px 20px;
   align-items: start;
-}
-
-/* The cover row has three controls; it needs the full width to stay readable. */
-.cover-field {
-  grid-column: 1 / -1;
 }
 
 /* The switch sits at the far end of its row, the same idiom as Settings: label
@@ -562,30 +705,10 @@ async function clear() {
   color: var(--muted);
 }
 
-/* A blocked row: the reason, then the two ways out. */
-.stream-issue {
+/* Per-row controls, only while the row is still staged. */
+.job-actions {
   margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  border: 1px solid color-mix(in srgb, var(--warn, #d08a3e) 35%, transparent);
-  background: color-mix(in srgb, var(--warn, #d08a3e) 7%, transparent);
-}
-
-.issue-text {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--warn, #d08a3e);
-}
-
-.issue-text .why {
-  color: var(--fg-dim);
-}
-
-.issue-actions {
-  display: flex;
   gap: 8px;
-  margin-top: 10px;
 }
 
 .between {
@@ -647,6 +770,28 @@ async function clear() {
 
 .fill.failed {
   background: var(--danger);
+}
+
+/* An indeterminate sweep for the scan. The tree has not been counted, so a
+   percentage would be invented; the bar moves to prove the job is alive and the
+   counters beside it carry the actual numbers. */
+.bar.scanning .fill {
+  width: 35%;
+  animation: sweep 1.15s ease-in-out infinite;
+}
+
+@keyframes sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+/* Respect a user who asked for less motion: hold a partial bar instead. */
+@media (prefers-reduced-motion: reduce) {
+  .bar.scanning .fill {
+    width: 100%;
+    animation: none;
+    opacity: 0.45;
+  }
 }
 
 .job-meta {

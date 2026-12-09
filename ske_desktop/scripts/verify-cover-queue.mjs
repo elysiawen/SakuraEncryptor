@@ -78,14 +78,27 @@ async function makeCover(ffmpeg, outPath, { color = 'red', size = '1200x900' } =
   return outPath
 }
 
-/** Resolve when the job leaves the active states. */
-function settle(queue, id, { timeoutMs = 60_000 } = {}) {
+/**
+ * Wait for the scan to finish, then start the job.
+ *
+ * The queue stages rather than autostarts, so every test here has to ask for the
+ * run explicitly. Doing it in one helper keeps the intent visible at each call.
+ */
+async function settle(queue, id, { timeoutMs = 60_000 } = {}) {
+  await waitFor(queue, id, (job) => ['ready', 'blocked', 'failed', 'cancelled'].includes(job.status), timeoutMs)
+  const staged = queue.snapshot().find((entry) => entry.id === id)
+  if (staged?.status === 'ready' || staged?.status === 'blocked') queue.start(id)
+  return waitFor(queue, id, (job) => ['done', 'failed', 'cancelled'].includes(job.status), timeoutMs)
+}
+
+/** Poll a job until `done` accepts it, or the deadline passes. */
+function waitFor(queue, id, done, timeoutMs = 60_000) {
   return new Promise((resolve, reject) => {
     const started = Date.now()
     const timer = setInterval(() => {
       const job = queue.snapshot().find((entry) => entry.id === id)
       if (!job) return
-      if (!['scanning', 'queued', 'running'].includes(job.status)) {
+      if (done(job)) {
         clearInterval(timer)
         resolve(job)
       } else if (Date.now() - started > timeoutMs) {

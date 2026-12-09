@@ -837,15 +837,30 @@ export function registerIpc({
   handle('jobs:cancel', (_e, id) => ({ cancelled: jobs.cancel(id), jobs: jobs.snapshot() }))
 
   /**
-   * Answer the question a blocked job is waiting on.
+   * Record what to do about sources that will not stream.
    *
-   * `action` is `'encrypt'`, `'transcode'` or `'cancel'`. The job only reaches
-   * `blocked` when the scan found a source that will not stream, so this is the
-   * only place that choice is made.
+   * `action` is `'encrypt'` (as-is) or `'transcode'` (re-encode first). Only
+   * records the choice — the job still waits for `jobs:start`.
    */
-  handle('jobs:chooseStream', (_e, payload = {}) => ({
-    jobs: jobs.chooseStreamAction(payload.id, payload.action),
+  handle('jobs:setStreamAction', (_e, payload = {}) => ({
+    jobs: jobs.setStreamAction(payload.id, payload.action, payload.filePath || null),
   }))
+
+  /**
+   * Give one staged row its own cover, or clear it with `null`.
+   *
+   * `filePath` targets one file inside a folder job; omit it for a single-file
+   * job, where one image speaks for the whole thing.
+   */
+  handle('jobs:setCover', (_e, payload = {}) => ({
+    jobs: jobs.setCover(payload.id, payload.coverPath, payload.filePath || null),
+  }))
+
+  /** Start one staged row. */
+  handle('jobs:start', (_e, id) => ({ jobs: jobs.start(id) }))
+
+  /** Start everything staged. */
+  handle('jobs:startAll', () => jobs.startAll())
 
   handle('jobs:clear', () => ({ jobs: jobs.clearFinished() }))
 

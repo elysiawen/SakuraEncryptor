@@ -45,11 +45,15 @@ const SUITES = [
   { name: 'upload', script: 'verify-upload.mjs', runner: 'node' },
   { name: 'cover', script: 'verify-cover.mjs', runner: 'node' },
   { name: 'cover-queue', script: 'verify-cover-queue.mjs', runner: 'node' },
+  { name: 'cover-folder', script: 'verify-cover-folder.mjs', runner: 'node' },
   { name: 'streamability', script: 'verify-streamability.mjs', runner: 'node' },
   { name: 'fragmented', script: 'verify-fragmented.mjs', runner: 'node' },
   { name: 'transcode', script: 'verify-transcode.mjs', runner: 'node' },
   { name: 'upload-transcode', script: 'verify-upload-transcode.mjs', runner: 'node' },
   { name: 'encrypt-stream', script: 'verify-encrypt-stream.mjs', runner: 'node' },
+  // The dialog controls talk to the queue through a different path than the
+  // row buttons did; this is what caught the dead switches.
+  { name: 'dialog-wiring', script: 'verify-dialog-wiring.mjs', runner: 'node' },
   { name: 'i18n', script: 'i18n-audit.mjs', runner: 'node' },
   { name: 'shell', script: 'verify-shell.mjs', runner: 'electron' },
   { name: 'stage', script: 'verify-stage.mjs', runner: 'electron' },

@@ -50,17 +50,51 @@ export async function cancelJob(id) {
 }
 
 /**
- * Answer a job parked in `blocked` by the stream check.
+ * Record how to handle a row whose sources will not stream.
  *
- * `action`: `'encrypt'` (as it is), `'transcode'` (re-encode first), or
- * `'cancel'`. The snapshot is replaced from the reply so the row moves
- * immediately instead of waiting for the next push.
+ * `action`: `'encrypt'` (as-is) or `'transcode'` (re-encode first). This only
+ * records the choice; the row still waits for `startJob`.
  */
-export async function chooseStreamAction(id, action) {
-  const res = await window.ske.jobs.chooseStream({ id, action })
+/**
+ * Record what to do about a source that will not stream. Does not start anything.
+ *
+ * `filePath` answers for one file inside a folder job; omit it to answer for
+ * every flagged file at once, which is what a single-file row wants.
+ */
+export async function setStreamAction(id, action, filePath = null) {
+  const res = await window.ske.jobs.setStreamAction({ id, action, filePath })
   if (!res?.ok) throw new Error(res?.error || t('errors.chooseStreamFailed'))
   if (res.jobs) jobs.items = res.jobs
   return res.jobs
+}
+
+/**
+ * Give one staged row its own cover, or clear it with `null`.
+ *
+ * `filePath` targets one file inside a folder job; omit it for a single-file
+ * job, where one image speaks for the whole thing.
+ */
+export async function setJobCover(id, coverPath, filePath = null) {
+  const res = await window.ske.jobs.setCover({ id, coverPath, filePath })
+  if (!res?.ok) throw new Error(res?.error || t('errors.setCoverFailed'))
+  if (res.jobs) jobs.items = res.jobs
+  return res.jobs
+}
+
+/** Start one staged row. */
+export async function startJob(id) {
+  const res = await window.ske.jobs.start(id)
+  if (!res?.ok) throw new Error(res?.error || t('errors.startJobFailed'))
+  if (res.jobs) jobs.items = res.jobs
+  return res.jobs
+}
+
+/** Start every staged row. Returns how many were started. */
+export async function startAllJobs() {
+  const res = await window.ske.jobs.startAll()
+  if (!res?.ok) throw new Error(res?.error || t('errors.startJobFailed'))
+  if (res.jobs) jobs.items = res.jobs
+  return res.started || 0
 }
 
 export async function clearFinished() {
@@ -68,6 +102,12 @@ export async function clearFinished() {
   if (res?.ok) jobs.items = res.jobs
 }
 
+/**
+ * A job's completion, from encrypted bytes.
+ *
+ * Only meaningful once the run starts: the scan has no denominator, so its row
+ * uses a sweep instead of a percentage rather than inventing one.
+ */
 export function percent(job) {
   if (job.status === 'done') return 100
   if (!job.totalBytes) return 0
@@ -75,6 +115,14 @@ export function percent(job) {
 }
 
 export function activeCount(items = jobs.items) {
-  // `blocked` counts as active: it is waiting on the user, not finished.
-  return items.filter((job) => ['scanning', 'blocked', 'queued', 'running'].includes(job.status)).length
+  // `ready` and `blocked` count as active: they are staged and waiting on the
+  // user, not finished.
+  return items.filter((job) =>
+    ['scanning', 'ready', 'blocked', 'queued', 'running'].includes(job.status),
+  ).length
+}
+
+/** Rows the user can still start: scanned, or waiting on a stream decision. */
+export function stagedCount(items = jobs.items) {
+  return items.filter((job) => ['ready', 'blocked'].includes(job.status)).length
 }

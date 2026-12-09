@@ -24,8 +24,25 @@ import { makeThumbnail } from './thumbnails.js'
 const DEFAULT_CONCURRENT = 2
 const EMIT_INTERVAL_MS = 150
 
-/** Build the output plan for one source (file or folder). */
-async function buildPlan(srcPath, destDir, nameKey) {
+/**
+ * Whether this source can carry a cover.
+ *
+ * Video only: a cover exists to replace a frame sampled from a video. A still
+ * image is already its own preview and a document has none, so listing either
+ * would offer a choice that means nothing. Delegates to the streamability
+ * module so there is one extension list rather than two that can drift apart.
+ */
+const isCoverable = isVideoFile
+
+/**
+ * Build the output plan for one source (file or folder).
+ *
+ * `onProgress` reports what has been found as the tree is walked. It is a
+ * running total, not a fraction: a real denominator would need a separate
+ * counting pass over the whole tree, and paying for that just to animate a bar
+ * is a bad trade. The row shows a sweep plus these counters instead.
+ */
+async function buildPlan(srcPath, destDir, nameKey, onProgress = null) {
   const stat = await fsp.stat(srcPath)
 
   if (stat.isFile()) {
@@ -47,6 +64,7 @@ async function buildPlan(srcPath, destDir, nameKey) {
 
   const files = []
   const dirs = []
+  let foundBytes = 0
   // The folder itself is part of the encrypted tree, so `电影/2024` keeps its
   // shape after encryption instead of collapsing into the output directory.
   const outRoot = path.join(destDir, encryptName(path.basename(srcPath), nameKey))
@@ -65,6 +83,9 @@ async function buildPlan(srcPath, destDir, nameKey) {
       } else if (entry.isFile()) {
         const info = await fsp.stat(abs)
         files.push({ src: abs, dst: path.join(outDir, `${token}.ske`), size: info.size })
+        foundBytes += info.size
+        // Throttled by the caller's emitter, so reporting every file is cheap.
+        if (onProgress) onProgress({ files: files.length, bytes: foundBytes })
       }
     }
   }
@@ -89,12 +110,22 @@ export class JobQueue {
     this.maxConcurrent = Math.max(1, maxConcurrent)
     this.onUpdate = onUpdate
     this.emitTimer = null
+    this.lastEmitAt = 0
   }
 
   #scheduleEmit() {
     if (this.emitTimer) return
+    // Leading edge: the first change after a quiet spell goes out immediately,
+    // so a scan shows movement on its very first directory instead of waiting
+    // out the throttle window. Trailing edge: bursts are still coalesced.
+    if (this.lastEmitAt && Date.now() - this.lastEmitAt >= EMIT_INTERVAL_MS) {
+      this.lastEmitAt = Date.now()
+      this.onUpdate?.(this.snapshot())
+      return
+    }
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null
+      this.lastEmitAt = Date.now()
       this.onUpdate?.(this.snapshot())
     }, EMIT_INTERVAL_MS)
   }
@@ -110,32 +141,78 @@ export class JobQueue {
       doneBytes: job.doneBytes,
       totalFiles: job.totalFiles,
       doneFiles: job.doneFiles,
+      /** Discovery totals while scanning, so the row can show real movement. */
+      scanFiles: job.scanFiles,
+      scanBytes: job.scanBytes,
+      /** Stream probes finished, out of how many videos need one. */
+      probeDone: job.probeDone,
+      probeTotal: job.probeTotal,
       currentFile: job.currentFile,
       error: job.error,
       destDir: job.destDir,
       /** Whether this job carries a user-chosen cover, for the queue row. */
       hasCover: job.hasCover,
       /**
-       * Why this source will not stream, or null. Reported by the scan rather
-       * than a dialog, and the job waits in `blocked` for an answer: encrypting
-       * as-is is valid, and so is re-encoding first, but only the user knows
-       * which they want.
+       * Sources that will not stream, one entry per file. Reported by the scan
+       * so the row can say what is wrong; the job then waits in `ready` (or
+       * `blocked` when there is something to answer) until the user presses
+       * encrypt.
        */
-      streamIssue: job.streamIssue
-        ? {
-            reason: job.streamIssue.reason,
-            severity: job.streamIssue.severity,
-            container: job.streamIssue.container,
-            videoCodec: job.streamIssue.videoCodec,
-            audioCodec: job.streamIssue.audioCodec,
-            gopSec: job.streamIssue.gopSec || 0,
-            fragmented: !!job.streamIssue.fragmented,
-          }
-        : null,
-      /** What the user chose for a blocked job: '' until they answer. */
-      streamAction: job.streamAction,
+      streamIssues: (job.streamIssues || []).map((issue) => ({
+        path: issue.path,
+        name: path.basename(issue.path),
+        reason: issue.reason,
+        severity: issue.severity,
+        container: issue.container,
+        videoCodec: issue.videoCodec,
+        audioCodec: issue.audioCodec,
+        gopSec: issue.gopSec || 0,
+        fragmented: !!issue.fragmented,
+      })),
+      /**
+       * What the user chose for each flagged file, keyed by path.
+       *
+       * Per file, not per job: a folder of ten episodes can have two broken
+       * ones, and re-encoding the eight good ones would be minutes of pointless
+       * work and a generation of quality lost for nothing.
+       *
+       * `Object.fromEntries` rather than a spread — spreading a Map gives `{}`,
+       * which silently looked like "nothing chosen".
+       */
+      streamActions: Object.fromEntries(job.streamActions || []),
+      /** How many flagged files the user asked to re-encode. */
+      transcodeCount: job.streamIssues
+        ? job.streamIssues.filter((issue) => job.streamActions?.get(issue.path) === 'transcode').length
+        : 0,
       /** `transcoding` while the re-encode runs, so the row can say why. */
       phase: job.phase,
+      /** The row's own cover, so each queued source can be given a different one. */
+      coverPath: job.coverPath || '',
+      /**
+       * Whether this row offers a cover at all.
+       *
+       * Video only, and only before the run starts. A cover replaces a frame
+       * sampled from a video; an image is already its own preview, and an
+       * archive or subtitle has no preview to replace, so offering the choice
+       * there would be a button that does nothing.
+       */
+      coverable: !!job.plan
+        && job.plan.files.length === 1
+        && isCoverable(job.plan.files[0].src),
+      /**
+       * Files inside a folder job that can carry a cover, so the renderer can
+       * offer one image per file. Empty for a single-file job, which uses
+       * `coverPath` instead.
+       */
+      coverables: job.plan && job.plan.files.length > 1
+        ? job.plan.files
+            .filter((file) => isCoverable(file.src))
+            .map((file) => ({
+              src: file.src,
+              name: path.relative(job.srcPath, file.src),
+              hasCover: job.fileCovers.has(file.src),
+            }))
+        : [],
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
     }))
@@ -165,6 +242,14 @@ export class JobQueue {
       thumbnails,
       coverPath,
       /**
+       * Per-file covers for a folder job, keyed by absolute source path.
+       *
+       * A folder holds unrelated files, so one image for the batch would be
+       * wrong; each file keeps its own choice and falls back to the automatic
+       * sample when it has none.
+       */
+      fileCovers: new Map(),
+      /**
        * Whether to probe the source for streamability while scanning.
        *
        * Done here rather than in a dialog because the answer is not a decision:
@@ -173,10 +258,10 @@ export class JobQueue {
        * already looking.
        */
       streamCheck,
-      /** Populated by `#scan`: `{severity, reason, ...}` for an unplayable source. */
-      streamIssue: null,
-      /** `'encrypt'` or `'transcode'` once the user answers; empty while waiting. */
-      streamAction: '',
+      /** Populated by `#scan`: one entry per source that will not stream. */
+      streamIssues: [],
+      /** Per-file answers: path → `'encrypt'` or `'transcode'`. */
+      streamActions: new Map(),
       /** `'transcoding'` while a re-encode runs, so the row can say why. */
       phase: '',
       // Kept separately from `coverPath`, which is cleared when the job ends:
@@ -187,6 +272,12 @@ export class JobQueue {
       doneBytes: 0,
       totalFiles: 0,
       doneFiles: 0,
+      /** Discovery totals while the scan walks the tree. */
+      scanFiles: 0,
+      scanBytes: 0,
+      /** Stream probes finished, out of how many videos need one. */
+      probeDone: 0,
+      probeTotal: 0,
       baseBytes: 0,
       currentFile: '',
       error: '',
@@ -211,7 +302,13 @@ export class JobQueue {
 
   async #scan(job) {
     try {
-      const plan = await buildPlan(job.srcPath, job.destDir, job.nameKey)
+      // Publish discovery progress while the tree is walked. The first pass
+      // counts directories so this bar has a denominator from the first frame.
+      const plan = await buildPlan(job.srcPath, job.destDir, job.nameKey, ({ files, bytes }) => {
+        job.scanFiles = files
+        job.scanBytes = bytes
+        this.#scheduleEmit()
+      })
 
       // Cancelling during the scan must win: otherwise the finished scan would
       // resurrect a job the user already dismissed.
@@ -225,30 +322,36 @@ export class JobQueue {
       // plan is known, so the queue row never claims a cover the run will skip.
       job.hasCover = !!job.coverPath && plan.files.length === 1
 
-      // Probe while still `scanning`, so the row can report the result the
-      // moment it appears. Only the first video of a single-file job needs it:
-      // a folder of mixed files has no one answer, and probing every file there
-      // would double the scan time for a warning nobody can act on per row.
-      if (job.streamCheck && plan.files.length === 1 && isVideoFile(job.srcPath)) {
-        job.streamIssue = await this.#probeStream(job.srcPath)
-        if (job.status === 'cancelled') return
-        this.#scheduleEmit()
-
-        // Found a problem: stop and let the user decide. Encrypting anyway is a
-        // valid answer (local use, a player that handles it), and so is
-        // re-encoding first — but only the user can pick, so the job parks in
-        // `blocked` instead of guessing.
-        if (job.streamIssue) {
-          job.status = 'blocked'
+      // Probe every video while still `scanning`, so the row can report what is
+      // wrong before the user commits. A folder gets every file checked: the
+      // answer is per source, and the row lists whichever ones fail.
+      if (job.streamCheck) {
+        const videos = plan.files.filter((file) => isVideoFile(file.src))
+        for (const [index, file] of videos.entries()) {
+          if (job.status === 'cancelled') return
+          // The probe has its own denominator, so the row can say "3/9" rather
+          // than a bar that sits still for the whole batch.
+          job.probeDone = index
+          job.probeTotal = videos.length
+          job.currentFile = videos.length > 1
+            ? t('encrypt.probingOf', { done: index + 1, total: videos.length, name: path.basename(file.src) })
+            : ''
           this.#scheduleEmit()
-          return
+          const verdict = await this.#probeStream(file.src)
+          if (verdict) job.streamIssues.push({ ...verdict, path: file.src })
         }
+        job.probeDone = videos.length
+        job.probeTotal = videos.length
+        job.currentFile = ''
+        if (job.status === 'cancelled') return
       }
 
-      job.status = 'queued'
-      this.pending.push(job)
+      // Ready to run, but waiting for the user to press encrypt. Nothing starts
+      // on its own: the queue is a staging area, and a re-encode decision should
+      // not be made by a timer.
+      job.status = job.streamIssues.length ? 'blocked' : 'ready'
       this.#scheduleEmit()
-      this.#pump()    } catch (err) {
+    } catch (err) {
       if (job.status === 'cancelled') return
       job.status = 'failed'
       job.error = err.message
@@ -258,7 +361,7 @@ export class JobQueue {
   }
 
   /**
-   * Probe one source and return the issue to show, or null when it is fine.
+   * Probe one source and return its verdict when it will not stream, else null.
    *
    * Never throws: a missing ffprobe is an install problem, and the honest answer
    * there is "nothing to report" rather than failing a job that would otherwise
@@ -278,38 +381,118 @@ export class JobQueue {
   }
 
   /**
-   * Answer the question a `blocked` job is waiting on.
+   * Record what to do about the sources that will not stream.
    *
    * `action`:
-   *   `'encrypt'` — encrypt the source as it is. The container is valid and
+   *   `'encrypt'` — encrypt the sources as they are. The container is valid and
    *                 plays in anything with the right codecs; only the browser
    *                 stream path is affected, and the user may not care.
-   *   `'transcode'` — re-encode to a streamable MP4 first, then encrypt that.
-   *                 Slow, but the result plays everywhere.
-   *   `'cancel'` — drop the job.
+   *   `'transcode'` — re-encode those sources to a streamable MP4 first, then
+   *                 encrypt that. Slow, but the result plays everywhere.
    *
-   * Returns the new snapshot, or throws when the job is not actually waiting.
+   * Only records the choice: the job still waits for `start`, because pressing
+   * "transcode" is not the same as pressing "encrypt now".
    */
-  chooseStreamAction(id, action) {
+  setStreamAction(id, action, filePath = null) {
     const job = this.jobs.get(id)
     if (!job) throw new Error(t('errors.jobMissing'))
-    if (job.status !== 'blocked') throw new Error(t('errors.jobNotWaiting'))
+    if (!job.streamActions) job.streamActions = new Map()
 
-    if (action === 'cancel') {
-      job.status = 'cancelled'
-      job.finishedAt = Date.now()
+    const value = action === 'transcode' ? 'transcode' : 'encrypt'
+    // With a path the answer covers that file; without one, every flagged file,
+    // which is what a single-file row and the bulk buttons want.
+    const targets = filePath ? [filePath] : (job.streamIssues || []).map((i) => i.path)
+    for (const target of targets) job.streamActions.set(target, value)
+
+    this.#scheduleEmit()
+    return this.snapshot()
+  }
+
+  /**
+   * Give one queued source its own cover image, or clear it.
+   *
+   * Per job rather than per batch: the queue is a staging area, and picking a
+   * cover for one file should not stamp the rest.
+   *
+   * `filePath` addresses one file inside a folder job. Without it the cover
+   * applies to the whole single-file job, which is the only shape where one
+   * image speaks for everything being encrypted.
+   */
+  setCover(id, coverPath, filePath = null) {
+    const job = this.jobs.get(id)
+    if (!job) throw new Error(t('errors.jobMissing'))
+    if (!['scanning', 'ready', 'blocked'].includes(job.status)) {
+      throw new Error(t('errors.jobAlreadyStarted'))
+    }
+
+    if (filePath) {
+      if (!job.plan) throw new Error(t('errors.jobNotScanned'))
+      const known = job.plan.files.some((file) => file.src === filePath)
+      if (!known) throw new Error(t('errors.coverFileUnknown'))
+      if (coverPath && !isCoverable(filePath)) throw new Error(t('errors.coverVideoOnly'))
+      if (coverPath) job.fileCovers.set(filePath, coverPath)
+      else job.fileCovers.delete(filePath)
       this.#scheduleEmit()
       return this.snapshot()
     }
 
-    // Remember the choice on the job itself: `#run` reads it once the slot is
-    // free, and the row keeps showing what was decided.
-    job.streamAction = action === 'transcode' ? 'transcode' : 'encrypt'
+    // A single-file job: the cover only means anything when the source is video.
+    if (coverPath) {
+      const only = job.plan?.files?.[0]
+      if (!only || !isCoverable(only.src)) throw new Error(t('errors.coverVideoOnly'))
+    }
+
+    job.coverPath = coverPath || null
+    job.hasCover = !!job.coverPath && (!job.plan || job.plan.files.length === 1)
+    this.#scheduleEmit()
+    return this.snapshot()
+  }
+
+  /**
+   * Start a job that is waiting in `ready` or `blocked`.
+   *
+   * A job with stream issues starts even when the user never picked an action:
+   * the default is to encrypt as-is, which is what the source already is. That
+   * keeps "press encrypt" a single decision instead of a hidden prerequisite.
+   */
+  start(id) {
+    const job = this.jobs.get(id)
+    if (!job) throw new Error(t('errors.jobMissing'))
+    if (!['ready', 'blocked'].includes(job.status)) {
+      throw new Error(t('errors.jobNotWaiting'))
+    }
+    if (!job.streamActions) job.streamActions = new Map()
+    // Anything the user never answered for is encrypted as-is: the source is
+    // already what it is, and doing nothing is always a valid answer.
+    for (const issue of job.streamIssues || []) {
+      if (!job.streamActions.has(issue.path)) job.streamActions.set(issue.path, 'encrypt')
+    }
     job.status = 'queued'
     this.pending.push(job)
     this.#scheduleEmit()
     this.#pump()
     return this.snapshot()
+  }
+
+  /** Start everything that is staged. Returns how many were started. */
+  startAll() {
+    let started = 0
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'ready' && job.status !== 'blocked') continue
+      if (!job.streamActions) job.streamActions = new Map()
+      // Unanswered files are encrypted as-is, same as a single start.
+      for (const issue of job.streamIssues || []) {
+        if (!job.streamActions.has(issue.path)) job.streamActions.set(issue.path, 'encrypt')
+      }
+      job.status = 'queued'
+      this.pending.push(job)
+      started += 1
+    }
+    if (started) {
+      this.#scheduleEmit()
+      this.#pump()
+    }
+    return { started, jobs: this.snapshot() }
   }
 
   /**
@@ -319,7 +502,7 @@ export class JobQueue {
    * a dotted name the cleanup pass can spot. The caller deletes it; this method
    * only reports where it wrote.
    */
-  async #transcodeFor(file, job, controller) {
+  async #transcodeFor(file, job, issue, controller) {
     const { transcodeToStreamable } = await import('./transcode.js')
     const dir = path.dirname(file.src)
     const base = path.basename(file.src, path.extname(file.src))
@@ -328,8 +511,8 @@ export class JobQueue {
     await transcodeToStreamable({
       src: file.src,
       dst: temp,
-      verdict: job.streamIssue,
-      durationSec: job.streamIssue?.durationSec || 0,
+      verdict: issue,
+      durationSec: issue?.durationSec || 0,
       signal: controller.signal,
       onProgress: (ratio) => {
         // Report the transcode inside the job's own byte range so the bar does
@@ -379,25 +562,32 @@ export class JobQueue {
 
         // Re-encode before encrypting when the user asked for it. The source is
         // never touched: the transcode writes a temporary file next to it and
-        // the container is built from that instead.
+        // the container is built from that instead. Only files the user marked
+        // are re-encoded — a folder of mixed sources keeps the good ones
+        // byte-identical.
         let sourcePath = file.src
         let sourceSize = file.size
-        if (job.streamAction === 'transcode' && job.streamIssue) {
+        const wantsTranscode = job.streamActions?.get(file.src) === 'transcode'
+        const issue = wantsTranscode
+          ? job.streamIssues.find((entry) => entry.path === file.src)
+          : null
+        if (issue) {
           job.phase = 'transcoding'
           this.#scheduleEmit()
-          const temp = await this.#transcodeFor(file, job, controller)
+          const temp = await this.#transcodeFor(file, job, issue, controller)
           sourcePath = temp.path
           sourceSize = temp.size
           job.phase = 'encrypting'
           this.#scheduleEmit()
         }
 
+        // A per-file cover wins; otherwise a single-file job uses the row's own
+        // cover, and a folder falls back to sampling this file.
+        const coverForFile = job.fileCovers.get(file.src)
+          || (job.plan.files.length === 1 ? job.coverPath : null)
+
         const thumbnail = job.thumbnails
-          ? await makeThumbnail(sourcePath, {
-              // A cover is a per-file choice, so it only rides along when the
-              // job holds exactly one file. A folder job samples as usual.
-              coverPath: job.plan.files.length === 1 ? job.coverPath : null,
-            })
+          ? await makeThumbnail(sourcePath, { coverPath: coverForFile })
           : null
 
         await encryptFile({
@@ -436,6 +626,7 @@ export class JobQueue {
       job.password = ''
       job.nameKey = null
       job.coverPath = null
+      job.fileCovers.clear()
       job.plan = null
       job.finishedAt = Date.now()
       this.#scheduleEmit()
@@ -446,7 +637,9 @@ export class JobQueue {
     const job = this.jobs.get(id)
     if (!job) return false
 
-    if (job.status === 'scanning' || job.status === 'queued') {
+    // `ready` and `blocked` are staged rows: nothing is running yet, so there is
+    // no controller to abort.
+    if (['scanning', 'ready', 'blocked', 'queued'].includes(job.status)) {
       job.status = 'cancelled'
       job.finishedAt = Date.now()
       this.pending = this.pending.filter((item) => item.id !== id)

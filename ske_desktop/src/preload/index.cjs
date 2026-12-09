@@ -175,12 +175,16 @@ contextBridge.exposeInMainWorld('ske', {
   jobs: {
     list: () => invoke('jobs:list'),
     /**
-     * Answer a job parked in `blocked` by the stream check.
-     *
-     * `action`: `'encrypt'` (as it is), `'transcode'` (re-encode first), or
-     * `'cancel'`.
+     * Record how to handle sources that will not stream: `'encrypt'` as-is, or
+     * `'transcode'` first. The job still waits for `start`.
      */
-    chooseStream: (payload) => invoke('jobs:chooseStream', payload),
+    setStreamAction: (payload) => invoke('jobs:setStreamAction', payload),
+    /** Per-row cover: a path, or `null` to fall back to the automatic sample. */
+    setCover: (payload) => invoke('jobs:setCover', payload),
+    /** Start one staged row. */
+    start: (id) => invoke('jobs:start', id),
+    /** Start every staged row. */
+    startAll: () => invoke('jobs:startAll'),
     add: (payload) => invoke('jobs:add', payload),
     cancel: (id) => invoke('jobs:cancel', id),
     clear: () => invoke('jobs:clear'),
