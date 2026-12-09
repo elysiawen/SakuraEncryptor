@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -120,6 +121,7 @@ fun BrowseScreen(
     }
 
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val moveState by viewModel.moveState.collectAsStateWithLifecycle()
     val breadcrumbs by viewModel.breadcrumbs.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
@@ -267,6 +269,9 @@ fun BrowseScreen(
                     }
                     IconButton(onClick = { startDownload(selectedEntries) }) {
                         Icon(Icons.Rounded.Download, contentDescription = t(R.string.browse_download))
+                    }
+                    IconButton(onClick = { viewModel.startMove(selectedEntries) }) {
+                        Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = t(R.string.browse_move))
                     }
                     IconButton(onClick = { deleteTargets = selectedEntries }) {
                         Icon(Icons.Rounded.Delete, contentDescription = t(R.string.browse_delete))
@@ -532,6 +537,16 @@ fun BrowseScreen(
         )
     }
 
+    if (moveState.visible) {
+        MoveToFolderDialog(
+            state = moveState,
+            onUp = viewModel::moveUp,
+            onEnter = viewModel::browseMoveTo,
+            onConfirm = viewModel::confirmMove,
+            onDismiss = viewModel::cancelMove,
+        )
+    }
+
     if (showCreateDialog) {
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
@@ -702,6 +717,124 @@ private fun RenameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(t(R.string.security_cancel)) }
+        },
+    )
+}
+
+/**
+ * Destination picker for a move.
+ *
+ * It browses the same encrypted tree the list shows, one folder at a time, so
+ * the picked path is always one the server already has. The two refusals —
+ * "already here" and "into itself" — are decided by the view model and shown
+ * instead of a confirm button that would fail.
+ */
+@Composable
+private fun MoveToFolderDialog(
+    state: BrowseViewModel.MoveUiState,
+    onUp: () -> Unit,
+    onEnter: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val blockedText = when {
+        state.sameFolder -> t(R.string.browse_move_same_folder)
+        state.intoItself -> t(R.string.browse_move_into_itself)
+        else -> null
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!state.isLoading) onDismiss() },
+        title = { Text(t(R.string.browse_move_title)) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = t(R.string.browse_move_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onUp, enabled = !state.isLoading && state.path != "/") {
+                        Text(t(R.string.browse_move_up))
+                    }
+                    Text(
+                        text = state.crumbs.joinToString(" / ") { it.second }.ifBlank { "/" },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (state.isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (!state.isLoading && state.folders.isEmpty()) {
+                        Text(
+                            text = t(R.string.browse_move_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                    state.folders.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !state.isLoading) {
+                                    onEnter("${state.path.trimEnd('/')}/${folder.raw.name}")
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = folder.displayName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                blockedText?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                state.error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = !state.blocked && !state.isLoading,
+            ) { Text(t(R.string.browse_move_here)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !state.isLoading) {
+                Text(t(R.string.security_cancel))
+            }
         },
     )
 }

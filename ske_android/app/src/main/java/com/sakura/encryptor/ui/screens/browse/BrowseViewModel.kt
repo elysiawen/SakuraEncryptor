@@ -62,6 +62,39 @@ class BrowseViewModel(
         val inSelectionMode: Boolean get() = selected.isNotEmpty()
     }
 
+    /**
+     * Destination picker for a move.
+     *
+     * `path` and `from` are the *encrypted* paths the server uses. The folders
+     * are the same [DecryptedEntry] rows the browser shows, so tapping one
+     * reuses the already-decrypted display name while the stored token is what
+     * actually moves.
+     */
+    data class MoveUiState(
+        val visible: Boolean = false,
+        val from: String = "/",
+        val path: String = "/",
+        val crumbs: List<Pair<String, String>> = emptyList(),
+        val folders: List<DecryptedEntry> = emptyList(),
+        val targets: List<DecryptedEntry> = emptyList(),
+        val isLoading: Boolean = false,
+        val error: String? = null,
+    ) {
+        fun entryPath(entry: DecryptedEntry): String =
+            "${from.trimEnd('/')}/${entry.raw.name}"
+
+        /** Moving into the folder the entries already live in changes nothing. */
+        val sameFolder: Boolean get() = visible && path == from
+
+        /** A folder moved into itself or its own subtree becomes unreachable. */
+        val intoItself: Boolean
+            get() = visible && targets.any { entry ->
+                entry.isDir && (path == entryPath(entry) || path.startsWith("${entryPath(entry)}/"))
+            }
+
+        val blocked: Boolean get() = sameFolder || intoItself
+    }
+
     sealed interface Event {
         data class OpenPlayer(
             val uri: String,
@@ -78,6 +111,9 @@ class BrowseViewModel(
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private val _moveState = MutableStateFlow(MoveUiState())
+    val moveState: StateFlow<MoveUiState> = _moveState.asStateFlow()
 
     private val _events = Channel<Event>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
@@ -292,7 +328,11 @@ class BrowseViewModel(
     }
 
     private suspend fun updateBreadcrumbs(path: String) {
-        val key = nameKey()
+        _breadcrumbs.value = crumbsFor(path, nameKey())
+    }
+
+    /** Root-to-[path] trail with decrypted labels. */
+    private fun crumbsFor(path: String, key: ByteArray): List<Pair<String, String>> {
         val segments = path.trim('/').split('/').filter { it.isNotEmpty() }
         var accumulated = ""
         val crumbs = ArrayList<Pair<String, String>>(segments.size + 1)
@@ -302,7 +342,7 @@ class BrowseViewModel(
             val label = runCatching { SkeCrypto.decryptName(segment, key) }.getOrDefault(segment)
             crumbs += accumulated to label
         }
-        _breadcrumbs.value = crumbs
+        return crumbs
     }
 
     fun refresh() = load(_state.value.path, refresh = true)
@@ -500,6 +540,91 @@ class BrowseViewModel(
                     refresh()
                 }
                 .onFailure { send(Event.Message(it.message ?: t(R.string.browse_rename_failed))) }
+        }
+    }
+
+    // ── Move ──
+
+    /** Open the destination picker for [entries], starting in the current folder. */
+    fun startMove(entries: List<DecryptedEntry>) {
+        if (entries.isEmpty()) return
+        val from = _state.value.path
+        _moveState.value = MoveUiState(visible = true, from = from, path = from, targets = entries)
+        browseMoveTo(from)
+    }
+
+    /** Show the folders under [path] in the destination picker. */
+    fun browseMoveTo(path: String) {
+        val current = _moveState.value
+        if (!current.visible) return
+        _moveState.update { it.copy(path = path, isLoading = true, error = null) }
+        viewModelScope.launch {
+            val key = nameKey()
+            runCatching { repository.list(path, key) }
+                .onSuccess { entries ->
+                    _moveState.update {
+                        it.copy(
+                            path = path,
+                            crumbs = crumbsFor(path, key),
+                            // The destination is a folder; files have nothing to offer here.
+                            folders = entries.filter { entry -> entry.isDir },
+                            isLoading = false,
+                            error = null,
+                        )
+                    }
+                }
+                .onFailure { throwable ->
+                    // Keep the picker open: "up" still works, and a retry is one tap.
+                    _moveState.update {
+                        it.copy(
+                            folders = emptyList(),
+                            isLoading = false,
+                            error = throwable.message ?: t(R.string.browse_failed_load),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun moveUp() {
+        val current = _moveState.value
+        if (!current.visible || current.path == "/") return
+        val parent = current.path.trimEnd('/').substringBeforeLast('/', missingDelimiterValue = "")
+        browseMoveTo(parent.ifEmpty { "/" })
+    }
+
+    fun cancelMove() {
+        _moveState.value = MoveUiState()
+    }
+
+    /** Move the staged entries into the folder the picker is showing. */
+    fun confirmMove() {
+        val current = _moveState.value
+        if (!current.visible || current.blocked || current.targets.isEmpty()) return
+        viewModelScope.launch {
+            _moveState.update { it.copy(isLoading = true, error = null) }
+            repository.move(
+                parentPath = current.from,
+                encryptedNames = current.targets.map { it.raw.name },
+                destinationPath = current.path,
+            )
+                .onSuccess {
+                    // Force the destination's directory cache to re-scan, so the
+                    // moved entries are there when the user opens that folder.
+                    runCatching { repository.list(current.path, nameKey(), refresh = true) }
+                    send(Event.Message(t(R.string.browse_moved, current.targets.size)))
+                    _moveState.value = MoveUiState()
+                    clearSelection()
+                    refresh()
+                }
+                .onFailure { throwable ->
+                    _moveState.update {
+                        it.copy(
+                            isLoading = false,
+                            error = throwable.message ?: t(R.string.browse_move_failed),
+                        )
+                    }
+                }
         }
     }
 

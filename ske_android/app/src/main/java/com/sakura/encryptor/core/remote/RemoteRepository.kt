@@ -1,5 +1,7 @@
 package com.sakura.encryptor.core.remote
 
+import com.sakura.encryptor.R
+import com.sakura.encryptor.ui.i18n.t
 import com.sakura.encryptor.core.alist.AListApi
 import com.sakura.encryptor.core.alist.DecryptedEntry
 import com.sakura.encryptor.core.alist.FileEntry
@@ -170,6 +172,63 @@ class RemoteRepository(
 
     suspend fun delete(parentPath: String, encryptedNames: List<String>): Result<Unit> = runCatching {
         activeApi.remove(session.server, session.token, session.absolutePath(parentPath), encryptedNames)
+    }
+
+    /**
+     * Move entries into another folder.
+     *
+     * The names are the encrypted leaves from the current listing; moving is a
+     * location change, so they must not be re-encoded. Both paths go through
+     * the session's absolute-path mapping, exactly like every other call.
+     *
+     * Some storage drivers only implement Copy, and answer `fs/move` with
+     * "not implement". A move is still expressible as copy-then-delete, so that
+     * is tried before the operation is reported as unsupported. The two steps
+     * are not atomic: if the copy lands and the delete fails, the message says
+     * exactly that rather than leaving the user to retry and end up with a
+     * duplicate.
+     */
+    suspend fun move(
+        parentPath: String,
+        encryptedNames: List<String>,
+        destinationPath: String,
+    ): Result<Unit> = runCatching {
+        val srcDir = session.absolutePath(parentPath)
+        val dstDir = session.absolutePath(destinationPath)
+
+        try {
+            activeApi.move(session.server, session.token, srcDir, dstDir, encryptedNames)
+            return@runCatching
+        } catch (err: Throwable) {
+            if (!err.looksUnsupported()) throw err
+        }
+
+        try {
+            activeApi.copy(session.server, session.token, srcDir, dstDir, encryptedNames)
+        } catch (err: Throwable) {
+            if (err.looksUnsupported()) {
+                throw RemoteException(-1, t(R.string.remote_move_unsupported), err)
+            }
+            throw err
+        }
+
+        try {
+            activeApi.remove(session.server, session.token, srcDir, encryptedNames)
+        } catch (err: Throwable) {
+            throw RemoteException(
+                -1,
+                t(R.string.remote_move_copied_not_removed, err.message.orEmpty()),
+                err,
+            )
+        }
+    }
+
+    /** "not implement", "not supported", "unsupported" — a missing driver capability. */
+    private fun Throwable.looksUnsupported(): Boolean {
+        val text = message.orEmpty().lowercase()
+        return text.contains("not implement") ||
+            text.contains("not support") ||
+            text.contains("unsupported")
     }
 
     /**

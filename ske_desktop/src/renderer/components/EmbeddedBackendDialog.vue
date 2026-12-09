@@ -65,6 +65,40 @@
           })
         }}
       </div>
+
+      <!-- Update check. The release is only compared here; accepting it is the
+           separate button, so a slow GitHub request never starts a download. -->
+      <div class="row update-row">
+        <button class="ghost sm" type="button" :disabled="busy || checking" @click="checkUpdate">
+          {{ checking ? $t('embedded.checkingUpdate') : $t('embedded.checkUpdate') }}
+        </button>
+        <span v-if="updateInfo && !updateInfo.installed" class="meta">
+          {{ $t('embedded.notDownloaded') }}
+        </span>
+        <span v-else-if="updateInfo && !updateInfo.hasUpdate" class="meta">
+          {{ $t('embedded.upToDate', { tag: updateInfo.latest }) }}
+        </span>
+        <span v-else-if="updateInfo" class="meta accent">
+          {{ $t('embedded.updateAvailable', { current: updateInfo.current, latest: updateInfo.latest }) }}
+        </span>
+        <button
+          v-if="updateInfo?.hasUpdate"
+          class="primary sm"
+          type="button"
+          :disabled="busy"
+          @click="runUpdate"
+        >
+          {{
+            updateInfo.installed
+              ? $t('embedded.updateNow', { tag: updateInfo.latest })
+              : $t('embedded.downloadLatest', { tag: updateInfo.latest })
+          }}
+        </button>
+      </div>
+      <p v-if="updateError" class="meta danger">{{ updateError }}</p>
+      <p v-if="updateInfo?.notesUrl" class="meta">
+        <a :href="updateInfo.notesUrl" target="_blank" rel="noreferrer">{{ $t('embedded.releaseNotes') }}</a>
+      </p>
     </div>
 
     <div class="field">
@@ -108,6 +142,7 @@
 import { computed, ref, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
 import {
+  checkEmbeddedUpdate,
   embedded,
   formatSize,
   loadEmbedded,
@@ -118,6 +153,7 @@ import {
   setEmbeddedPort,
   setEmbeddedVersion,
   uninstallEmbedded,
+  updateEmbedded,
 } from '../state/embedded.js'
 
 const props = defineProps({
@@ -135,6 +171,10 @@ const versionDraft = ref('latest')
 const mirrorDraft = ref('')
 const showLogs = ref(false)
 const dangerArmed = ref(false)
+const checking = ref(false)
+/** Result of the last check: `{ current, latest, hasUpdate, installed, notesUrl }`. */
+const updateInfo = ref(null)
+const updateError = ref('')
 
 function close() {
   showLogs.value = false
@@ -153,6 +193,32 @@ function syncDrafts() {
 async function pickBackend(id) {
   if (state.value?.backend === id) return
   await setEmbeddedBackend(id)
+  // The check is per backend: AList and OpenList have separate release lines.
+  updateInfo.value = null
+  updateError.value = ''
+}
+
+async function checkUpdate() {
+  checking.value = true
+  updateError.value = ''
+  updateInfo.value = null
+  try {
+    updateInfo.value = await checkEmbeddedUpdate()
+  } catch (err) {
+    updateError.value = err.message
+  } finally {
+    checking.value = false
+  }
+}
+
+async function runUpdate() {
+  const res = await updateEmbedded()
+  if (!res) return
+  updateInfo.value = null
+  // The update changes the installed tag and may restart the server, so pull
+  // the authoritative snapshot before the drafts are re-synced.
+  await loadEmbedded()
+  syncDrafts()
 }
 
 async function savePort() {
@@ -197,6 +263,8 @@ watch(
   () => props.visible,
   async (visible) => {
     if (!visible) return
+    updateInfo.value = null
+    updateError.value = ''
     await loadEmbedded()
     syncDrafts()
   },
@@ -238,6 +306,26 @@ watch([() => embedded.state?.port, () => embedded.state?.version, () => embedded
   font-size: 12px;
   opacity: 0.7;
   line-height: 1.5;
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  gap: 8px;
+}
+
+.meta.accent {
+  color: var(--accent, #e8a0bf);
+}
+
+.meta.danger {
+  color: var(--danger, #e5484d);
+}
+
+.meta a {
+  color: var(--accent, #e8a0bf);
 }
 
 .tools {

@@ -238,6 +238,18 @@ export async function install(backendId, { version = 'latest', mirrors = [], onP
       path: target,
     }
     await fsp.writeFile(path.join(dir, 'version.json'), JSON.stringify(record, null, 2), 'utf8')
+
+    // Keep one binary, not a pile of them: every update writes `bin/<tag>`, and
+    // without this a user who updates every release accumulates one ~50 MB copy
+    // per version. The server is stopped before any install runs, so nothing is
+    // holding the old file open.
+    const binDir = path.join(dir, 'bin')
+    const versions = await fsp.readdir(binDir, { withFileTypes: true }).catch(() => [])
+    for (const entry of versions) {
+      if (!entry.isDirectory() || entry.name === release.tag_name) continue
+      await fsp.rm(path.join(binDir, entry.name), { recursive: true, force: true }).catch(() => {})
+    }
+
     onProgress?.({ phase: 'done', tag: record.tag })
     return record
   } finally {

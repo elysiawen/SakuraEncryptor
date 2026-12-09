@@ -85,6 +85,10 @@ contextBridge.exposeInMainWorld('ske', {
     enable: (backendId) => invoke('embedded:enable', backendId),
     disable: () => invoke('embedded:disable'),
     reinstall: (backendId) => invoke('embedded:reinstall', backendId),
+    /** Latest upstream release vs. the install; downloads nothing. */
+    checkUpdate: () => invoke('embedded:checkUpdate'),
+    /** Install the latest release, restarting the running server afterwards. */
+    update: () => invoke('embedded:update'),
     setBackend: (backendId) => invoke('embedded:setBackend', backendId),
     setPort: (port) => invoke('embedded:setPort', port),
     setVersion: (version) => invoke('embedded:setVersion', version),
@@ -158,6 +162,8 @@ contextBridge.exposeInMainWorld('ske', {
     mkdir: (payload) => invoke('cloud:mkdir', payload),
     rename: (payload) => invoke('cloud:rename', payload),
     remove: (payload) => invoke('cloud:remove', payload),
+    /** `paths` are plaintext entries from one folder; `destination` a folder. */
+    move: (payload) => invoke('cloud:move', payload),
   },
 
   local: {

@@ -68,6 +68,11 @@ function isMissing(err) {
   return err?.code === 'ENOENT' || MISSING.test(String(err?.message || ''))
 }
 
+/** AList/OpenList answer "not implement" when the storage driver lacks an operation. */
+function isUnsupported(err) {
+  return /not implement|not support|unsupported/i.test(String(err?.message || ''))
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export function extensionOf(name = '') {
@@ -536,6 +541,86 @@ export class CloudService {
     this.#forgetCaches(session, storedPath)
     session.staleDirs?.add(plainDir(plainPath))
     return { name: trimmed, storedName: nextName }
+  }
+
+  /**
+   * Move listed entries into another folder.
+   *
+   * A move changes a file's folder, not its name, so the stored leaf names are
+   * reused verbatim. Rebuilding them from the plain names would either
+   * re-encrypt a token into a different token (breaking every reference to it)
+   * or turn a plain entry into an encrypted-looking one.
+   *
+   * All sources come from one listing, so in practice this is one request; the
+   * grouping still exists because `fs/move` takes a single source folder and
+   * fails the whole call on a mixed one.
+   */
+  async move(sessionId, plainPaths, destPlainPath) {
+    const session = this.get(sessionId)
+    const sources = (Array.isArray(plainPaths) ? plainPaths : []).filter(Boolean)
+    if (!sources.length) throw new Error(t('errors.moveNothing'))
+
+    const destPlain = `/${splitPath(destPlainPath).join('/')}` || '/'
+
+    // `fs/move` would happily turn `a/` into `a/b/a`; the tree is then
+    // unreachable from the listing, and the bytes can only be found again by
+    // hand. Refuse it here rather than trust the server to.
+    for (const plainPath of sources) {
+      if (destPlain === plainPath || destPlain.startsWith(`${plainPath}/`)) {
+        throw new Error(t('errors.moveIntoItself'))
+      }
+    }
+
+    const groups = new Map()
+    for (const plainPath of sources) {
+      const storedPath = this.#storedEntry(session, plainPath)
+      const at = storedPath.lastIndexOf('/')
+      const dir = at > 0 ? storedPath.slice(0, at) : '/'
+      const leaf = storedPath.slice(at + 1)
+      if (!groups.has(dir)) groups.set(dir, [])
+      groups.get(dir).push(leaf)
+    }
+
+    // Every source lives in the open folder, so "the destination is the folder
+    // they are already in" is the same check for the whole batch.
+    if (sources.every((plainPath) => plainDir(plainPath) === destPlain)) {
+      throw new Error(t('errors.moveSameFolder'))
+    }
+
+    const destStored = await this.storedDirOf(sessionId, destPlain)
+
+    for (const [srcDir, names] of groups) {
+      // Some storage drivers implement Copy but not Move and answer `fs/move`
+      // with "not implement". Copy-then-delete expresses the same result; if
+      // even Copy is missing, say so instead of showing the server's wording.
+      try {
+        await session.client.move(srcDir, destStored, names)
+      } catch (err) {
+        if (!isUnsupported(err)) throw err
+        try {
+          await session.client.copy(srcDir, destStored, names)
+        } catch (copyErr) {
+          if (!isUnsupported(copyErr)) throw copyErr
+          throw new Error(t('errors.moveUnsupported'))
+        }
+        try {
+          await session.client.remove(srcDir, names)
+        } catch (removeErr) {
+          // The copy is already at the destination; only the source is left.
+          // Saying so avoids a retry that would create a second copy.
+          throw new Error(t('errors.moveCopiedNotRemoved', { message: removeErr.message }))
+        }
+      }
+      for (const name of names) this.#forgetCaches(session, joinPath(srcDir, name))
+    }
+
+    for (const plainPath of sources) {
+      this.#forgetIndex(session, plainPath)
+      session.staleDirs?.add(plainDir(plainPath))
+    }
+    session.staleDirs?.add(destPlain)
+
+    return { moved: sources.length, destination: destPlain }
   }
 
   /** Delete a listed entry. The stored path comes from the index, never rebuilt. */

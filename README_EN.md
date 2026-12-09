@@ -113,7 +113,7 @@ cd ske_android
 # Artifact: app/build/outputs/apk/openlist/debug/app-openlist-debug.apk
 ```
 
-`assembleDebug` builds both flavors at once. The `openlist` flavor depends on `app/libs/openlistlib.aar` (28 MB, not committed) and the build fails without it; regenerate it with `ske_android/openlist-lib/build.ps1`, which needs Go, gomobile, the Android SDK and an NDK, targets `android/arm64` only by default, and takes `-Targets "android/arm64,android/amd64"` to add the emulator.
+`assembleDebug` builds both flavors at once. The `openlist` flavor depends on `app/libs/openlistlib.aar` (about 32 MB, not committed), produced by `ske_android/openlist-lib/build.ps1` with gomobile. The script follows OpenList's **newest upstream release** by default: on Windows, `assembleOpenlistDebug` runs it first and an unchanged version costs one release lookup. Pass `-Popenlist.autoUpdate=false` to disable that, or `-Tag vX.Y.Z` to pin a version. The script needs Go, gomobile, the Android SDK and an NDK, targets `android/arm64` only by default, and takes `-Targets "android/arm64,android/amd64"` to add the emulator; on Linux the release workflow runs the same script explicitly.
 
 The app opens **straight into the main UI — no account required**:
 
@@ -148,7 +148,7 @@ The SW 2.0 architecture introduces **session-level caching**: file headers and d
 The Android client reuses the exact same `.ske` version 001 format (byte-compatible, verified in `ske_android/app/src/test`). Playback goes through a custom Media3 `DataSource` that fetches only the ciphertext blocks covering the requested plaintext range — HTTP Range for remote files, SAF random access for local ones — decrypts them in memory and feeds the player. Decrypted blocks are reused from an in-memory LRU; two further disk caches are optional — thumbnails (on by default, 128 MB) and decrypted media blocks (off by default, 1 GB) — written under the app's private `cache/` directory, evicted least-recently-used over budget, and wiped when the vault locks, when switched off or by the system.
 
 ### Embedded Server (Android `openlist` flavor)
-The other path: `openlist-lib/build.ps1` builds OpenList (v4.2.9 by default) into an AAR with gomobile, and the app starts it inside its own process. It listens on the loopback interface only and keeps config and data in the app's private directory, so nothing on the network can reach it. A foreground `dataSync` service keeps the process from being frozen; Android 15's timeout stops the service along with the server, and the next launch starts it again.
+The other path: `openlist-lib/build.ps1` builds OpenList (newest upstream release by default; pin with `-Tag`) into an AAR with gomobile, and the app starts it inside its own process. It listens on the loopback interface only and keeps config and data in the app's private directory, so nothing on the network can reach it. A foreground `dataSync` service keeps the process from being frozen; Android 15's timeout stops the service along with the server, and the next launch starts it again.
 
 ### Desktop Implementation
 The desktop client keeps every disk and cloud operation in the Electron main process; the renderer only asks for listings, thumbnails and media streams over IPC, so passwords never leave the main process.

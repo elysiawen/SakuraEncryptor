@@ -85,6 +85,26 @@ data class RenameRequest(val path: String, val name: String)
 data class RemoveRequest(val dir: String, val names: List<String>)
 
 /**
+ * `fs/move`: a source folder, a destination folder, and the stored leaves that
+ * move between them. The names are the encrypted tokens from the listing; a
+ * move never re-encodes them.
+ */
+@Serializable
+data class MoveRequest(
+    @SerialName("src_dir") val srcDir: String,
+    @SerialName("dst_dir") val dstDir: String,
+    val names: List<String>,
+)
+
+/** `fs/copy`: the same shape as [MoveRequest], used to emulate a move. */
+@Serializable
+data class CopyRequest(
+    @SerialName("src_dir") val srcDir: String,
+    @SerialName("dst_dir") val dstDir: String,
+    val names: List<String>,
+)
+
+/**
  * One entry of `/api/task/upload/info`.
  *
  * [progress] is the server's own write towards the storage backend, not the

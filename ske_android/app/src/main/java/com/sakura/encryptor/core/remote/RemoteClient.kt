@@ -3,6 +3,7 @@ package com.sakura.encryptor.core.remote
 import com.sakura.encryptor.R
 import com.sakura.encryptor.ui.i18n.t
 
+import com.sakura.encryptor.core.alist.CopyRequest
 import com.sakura.encryptor.core.alist.FileEntry
 import com.sakura.encryptor.core.alist.GetData
 import com.sakura.encryptor.core.alist.GetRequest
@@ -11,6 +12,7 @@ import com.sakura.encryptor.core.alist.ListRequest
 import com.sakura.encryptor.core.alist.LoginData
 import com.sakura.encryptor.core.alist.LoginRequest
 import com.sakura.encryptor.core.alist.MkdirRequest
+import com.sakura.encryptor.core.alist.MoveRequest
 import com.sakura.encryptor.core.alist.ProgressRequestBody
 import com.sakura.encryptor.core.alist.RemoveRequest
 import com.sakura.encryptor.core.alist.RenameRequest
@@ -284,6 +286,30 @@ abstract class RemoteClient(
     suspend fun remove(server: String, token: String, dir: String, names: List<String>) {
         val body = json.encodeToString(RemoveRequest.serializer(), RemoveRequest(dir, names))
         requestJson("POST", url(server, "/api/fs/remove"), token, body)
+    }
+
+    /** Move [names] from [srcDir] into [dstDir]. Both are absolute server paths. */
+    suspend fun move(
+        server: String,
+        token: String,
+        srcDir: String,
+        dstDir: String,
+        names: List<String>,
+    ) {
+        val body = json.encodeToString(MoveRequest.serializer(), MoveRequest(srcDir, dstDir, names))
+        requestJson("POST", url(server, "/api/fs/move"), token, body)
+    }
+
+    /** Copy [names] from [srcDir] into [dstDir], used when a driver has no Move. */
+    suspend fun copy(
+        server: String,
+        token: String,
+        srcDir: String,
+        dstDir: String,
+        names: List<String>,
+    ) {
+        val body = json.encodeToString(CopyRequest.serializer(), CopyRequest(srcDir, dstDir, names))
+        requestJson("POST", url(server, "/api/fs/copy"), token, body)
     }
 
     /**

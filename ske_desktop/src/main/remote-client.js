@@ -340,6 +340,25 @@ export class RemoteClient {
     return true
   }
 
+  /**
+   * Move entries by name from one directory to another.
+   *
+   * AList and OpenList share this endpoint (`fs/move`); like `remove`, it
+   * takes the source folder plus leaf names rather than full paths, and can
+   * move several entries in one request. A destination that already holds a
+   * name is refused by the server, which is what the caller surfaces.
+   */
+  async move(srcDir, dstDir, names) {
+    await this.#post('/api/fs/move', { src_dir: srcDir, dst_dir: dstDir, names })
+    return true
+  }
+
+  /** Copy entries by name; used to emulate a move on drivers without Move. */
+  async copy(srcDir, dstDir, names) {
+    await this.#post('/api/fs/copy', { src_dir: srcDir, dst_dir: dstDir, names })
+    return true
+  }
+
   /** Delete entries by name inside one directory. */
   async remove(dirPath, names) {
     await this.#post('/api/fs/remove', { dir: dirPath, names })

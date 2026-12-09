@@ -2,6 +2,8 @@
 <resources>
 
     <string name="remote_failed_read_response">读取响应失败</string>
+    <string name="remote_move_copied_not_removed">已复制到目标文件夹，但删除源文件失败：%1$s</string>
+    <string name="remote_move_unsupported">这个存储的驱动不支持移动，也不支持复制，无法移到这里</string>
     <string name="remote_network_request_failed">网络请求失败：%1$s</string>
     <string name="remote_request_failed_http">请求失败 (HTTP %1$s)</string>
     <string name="remote_server_returned_download_url">服务器没有返回 %1$s 的下载地址</string>

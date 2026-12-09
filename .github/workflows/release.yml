@@ -313,7 +313,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          # OpenList's newest release raises its own `go` directive (v4.2.10
+          # asks for 1.26.4); a pinned older toolchain only makes GOTOOLCHAIN
+          # download another copy, so track the current stable release.
+          go-version: 'stable'
           cache: false
 
       # The AAR is a 28 MB binary and is never committed, so every run that
@@ -324,8 +327,14 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/gomobile" init
 
+      # `build.ps1` follows upstream's newest release now. The token raises the
+      # GitHub API limit from 60/h to 5000/h: shared runner IPs hit the small
+      # one routinely, and a rate-limited first build has no cached tag to fall
+      # back to.
       - name: Build embedded OpenList AAR
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: ./ske_android/openlist-lib/build.ps1
 
       - name: Set up Gradle

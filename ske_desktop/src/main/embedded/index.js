@@ -15,8 +15,8 @@
 import { shell } from 'electron'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { BACKENDS, DEFAULT_BACKEND, normalizeBackend } from './backends.js'
-import { backendDir, install, installed, uninstall } from './download.js'
+import { BACKENDS, DEFAULT_BACKEND, normalizeBackend, pickAsset } from './backends.js'
+import { backendDir, install, installed, resolveRelease, uninstall } from './download.js'
 import { EmbeddedServer, randomPassword } from './server.js'
 import { t } from '../i18n.js'
 
@@ -159,6 +159,91 @@ export class EmbeddedService {
       await this.storage.patchSettings({ embedded: { enabled: false } })
       this.progress = null
       this.#setStatus('stopped')
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /**
+   * Ask upstream what the newest release is, and compare it with the install.
+   *
+   * Always forces a fetch: this is the one call whose whole point is to answer
+   * "is there something newer", and a cached answer from six hours ago cannot.
+   * It reads nothing but the release metadata — the download only starts when
+   * the user accepts the update.
+   *
+   * @returns {Promise<{ backend: string, backendLabel: string, current: string, installed: boolean, latest: string, hasUpdate: boolean, publishedAt: string, notesUrl: string, size: number }>}
+   */
+  async checkUpdate() {
+    const backend = normalizeBackend(this.settings.backend)
+    const record = await this.#installed(backend.id)
+    const release = await resolveRelease(backend.id, 'latest', { force: true })
+    const latest = String(release?.tag_name || '')
+    if (!latest) throw new Error(t('errors.versionInfoEmpty', { label: backend.label }))
+    const current = record?.tag || ''
+
+    // An unsupported platform still has a latest tag worth reporting; the size
+    // is only a detail, so a missing asset must not fail the whole check.
+    let size = 0
+    try {
+      size = pickAsset(release, backend.id).size || 0
+    } catch {
+      size = 0
+    }
+
+    return {
+      backend: backend.id,
+      backendLabel: backend.label,
+      current,
+      installed: !!record,
+      latest,
+      hasUpdate: !!latest && latest !== current,
+      publishedAt: release.published_at || '',
+      notesUrl: release.html_url || `https://github.com/${backend.repo}/releases`,
+      size,
+    }
+  }
+
+  /**
+   * Install the latest release and, when the server was on, bring it back up.
+   *
+   * Data is untouched: only `bin/<tag>` and `version.json` are replaced, so the
+   * database, mounts and account stay where they are. The version setting is
+   * reset to `latest`, because accepting this update is exactly the statement
+   * that the user wants upstream's newest build — leaving a pin behind would
+   * make the next start download the old tag again.
+   */
+  async update() {
+    if (this.busy) throw new Error(t('errors.busy'))
+    const backend = normalizeBackend(this.settings.backend)
+    const shouldRun = !!this.settings.enabled
+    this.busy = true
+    try {
+      await this.#stopServer()
+      this.installCache = null
+      this.#setStatus('downloading')
+      const record = await install(backend.id, {
+        version: 'latest',
+        mirrors: this.settings.mirror ? [this.settings.mirror] : [],
+        onProgress: (progress) => {
+          this.progress = progress
+          this.#emit()
+        },
+      })
+      this.progress = null
+      await this.storage.patchSettings({ embedded: { version: 'latest', installedTag: record.tag } })
+
+      if (shouldRun) {
+        // `enable` owns the busy flag, so hand it over instead of nesting.
+        this.busy = false
+        return await this.enable(backend.id)
+      }
+
+      this.#setStatus('stopped')
+      return this.snapshot()
+    } catch (err) {
+      this.#setStatus('error', err.message)
+      throw err
     } finally {
       this.busy = false
     }

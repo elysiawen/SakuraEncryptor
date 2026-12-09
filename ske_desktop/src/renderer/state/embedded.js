@@ -203,6 +203,29 @@ export async function reinstallEmbedded(backendId) {
   return res
 }
 
+/**
+ * Ask upstream for the newest built-in server release.
+ *
+ * Returns the comparison instead of adopting a snapshot: the answer is about a
+ * release, not about this machine's state, and the dialog shows it inline.
+ * Errors are allowed to propagate so the caller can keep the result area
+ * specific ("rate limited", "no network") instead of a generic toast.
+ */
+export async function checkEmbeddedUpdate() {
+  const res = unwrap(await api.embedded.checkUpdate(), t('embedded.checkUpdateFailed'))
+  return res.update
+}
+
+/** Install the latest release; a running server is restarted on it. */
+export async function updateEmbedded() {
+  const res = await run(() => api.embedded.update(), {
+    success: t('embedded.updateDone'),
+    failure: t('embedded.updateFailed'),
+  })
+  if (res) forgetDrivers()
+  return res
+}
+
 export async function setEmbeddedBackend(backendId) {
   const res = await run(() => api.embedded.setBackend(backendId), {
     failure: t('embedded.backendFailed'),

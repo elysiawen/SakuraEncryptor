@@ -62,6 +62,10 @@ export function renameItem(...args) {
     return getRemoteApi().renameItem(...args)
 }
 
+export function moveItems(...args) {
+    return getRemoteApi().moveItems(...args)
+}
+
 export function makeDir(...args) {
     return getRemoteApi().makeDir(...args)
 }

@@ -12,6 +12,7 @@
  * the other does not have (OpenList's chunked upload is wired in that way).
  */
 
+import { t } from '../i18n/index.js'
 import {
     login as remoteLogin,
     normalizeBaseUrl,
@@ -19,9 +20,16 @@ import {
     get,
     mkdir,
     rename,
+    move,
+    copy,
     remove,
     uploadFile as remoteUploadFile,
 } from './remoteClient.js'
+
+/** AList/OpenList answer "not implement" when the driver lacks an operation. */
+function isUnsupported(err) {
+    return /not implement|not support|unsupported/i.test(String(err?.message || ''))
+}
 
 /**
  * @param {{
@@ -162,6 +170,42 @@ export function createProviderSession({
         })
     }
 
+    /**
+     * Move files or folders from one directory into another.
+     *
+     * `names` are encrypted leaves from the listing; the destination is a
+     * directory path. Both go through the same base-path rewrite as every
+     * other call, so a sub-account's mapping applies here too.
+     */
+    async function moveItems(srcDir, names, destDir) {
+        if (!state.server) restoreSession()
+        const src = getAbsPath(srcDir)
+        const dst = getAbsPath(destDir)
+
+        try {
+            return await move(remoteContext(), src, dst, names)
+        } catch (err) {
+            // Some drivers only implement Copy and answer `fs/move` with
+            // "not implement"; emulate the move before giving up.
+            if (!isUnsupported(err)) throw err
+        }
+
+        try {
+            await copy(remoteContext(), src, dst, names)
+        } catch (err) {
+            if (isUnsupported(err)) throw new Error(t('errors.moveUnsupported'))
+            throw err
+        }
+
+        try {
+            await remove(remoteContext(), src, names)
+        } catch (err) {
+            // The copy is already there; only the source delete failed, and a
+            // plain "move failed" would invite a retry that duplicates the file.
+            throw new Error(t('errors.moveCopiedNotRemoved', { message: err.message }))
+        }
+    }
+
     /** Delete files or folders. */
     async function deleteItems(dir, names) {
         if (!state.server) restoreSession()
@@ -199,6 +243,7 @@ export function createProviderSession({
         restoreSession,
         listDir,
         renameItem,
+        moveItems,
         makeDir,
         uploadFile,
         deleteItems,

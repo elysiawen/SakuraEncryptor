@@ -130,6 +130,14 @@
             {{ $t('files.download') }}
           </button>
           <button
+            class="ghost sm"
+            type="button"
+            :disabled="!selected.size"
+            @click="openMoveSelected"
+          >
+            {{ $t('files.move') }}
+          </button>
+          <button
             class="danger sm"
             type="button"
             :disabled="!selected.size"
@@ -297,6 +305,17 @@
         @submit="submitUpload"
       />
 
+      <MoveDialog
+        :visible="move.show"
+        :session-id="cloud.sessionId"
+        :sources="move.entries"
+        :start="move.from"
+        :busy="move.busy"
+        :error="move.error"
+        @cancel="move.show = false"
+        @move="submitMove"
+      />
+
       <!-- Drop target overlay: visual only, so it must not intercept the drag. -->
       <div v-if="dragging" class="drop-veil">
         <div class="drop-card">
@@ -322,6 +341,7 @@ import EmptyState from '../components/EmptyState.vue'
 import IconImage from '../components/IconImage.vue'
 import PromptDialog from '../components/PromptDialog.vue'
 import UploadDialog from '../components/UploadDialog.vue'
+import MoveDialog from '../components/MoveDialog.vue'
 import { activeProfile, toast } from '../state/session.js'
 import { enqueueDownload } from '../state/downloads.js'
 import { enqueueUploads, prepareUploads, uploads } from '../state/uploads.js'
@@ -340,6 +360,7 @@ import {
   formatSize,
   load,
   makeFolder,
+  moveEntries,
   playable,
   removeEntries,
   renameEntry,
@@ -732,6 +753,11 @@ function buildMenu(entry, players = []) {
           disabled: !files.length,
           action: () => downloadMany(files),
         },
+        {
+          label: t('files.moveCount', { count: targets.length }),
+          icon: '📦',
+          action: () => openMove(targets),
+        },
       ],
       [{ label: t('files.clearSelection'), icon: '✕', action: clearSelection }],
       [
@@ -758,7 +784,10 @@ function buildMenu(entry, players = []) {
       action: () => download(entry),
     })
   }
-  file.push({ label: t('files.rename'), icon: '✏️', action: () => openRename(entry) })
+  file.push(
+    { label: t('files.rename'), icon: '✏️', action: () => openRename(entry) },
+    { label: t('files.move'), icon: '📦', action: () => openMove([entry]) },
+  )
 
   const playback = []
   if (copyable(entry)) {
@@ -1049,6 +1078,7 @@ watch(
 const mkdir = reactive({ show: false, busy: false, error: '' })
 const rename = reactive({ show: false, target: null, busy: false, error: '' })
 const removal = reactive({ show: false, targets: [], busy: false, error: '' })
+const move = reactive({ show: false, entries: [], from: '/', busy: false, error: '' })
 
 const removalDescription = computed(() => {
   const targets = removal.targets
@@ -1116,6 +1146,47 @@ function openDeleteMany(entries) {
 
 function openDeleteSelected() {
   openDeleteMany(selectedEntries.value)
+}
+
+/**
+ * Move a selection to another folder.
+ *
+ * The dialog opens in the current folder, so the common case — moving a few
+ * files one level up or into a sibling — is two clicks. The destination is
+ * chosen by browsing folders, never typed: a mistyped path would be a folder
+ * that does not exist, and the server would answer with a generic failure.
+ */
+function openMove(entries) {
+  if (!entries.length) return
+  move.entries = [...entries]
+  move.from = cloud.path
+  move.error = ''
+  move.show = true
+}
+
+/** The selection bar's move button: the same dialog the context menu opens. */
+function openMoveSelected() {
+  openMove(selectedEntries.value)
+}
+
+async function submitMove(destination) {
+  if (!move.entries.length) return
+  move.busy = true
+  move.error = ''
+  const entries = [...move.entries]
+  try {
+    const res = await moveEntries(
+      entries.map((entry) => entry.path),
+      destination,
+    )
+    move.show = false
+    exitSelectMode()
+    toast(t('files.movedMany', { count: res.moved ?? entries.length }), 'ok')
+  } catch (err) {
+    move.error = err.message
+  } finally {
+    move.busy = false
+  }
 }
 
 async function submitDelete() {

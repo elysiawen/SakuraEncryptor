@@ -42,6 +42,16 @@
     <string name="browse_item_deleted">%1$s item(s) deleted</string>
     <string name="browse_item_selected">%1$s item(s) selected</string>
     <string name="browse_manage_profiles">Manage profiles</string>
+    <string name="browse_move">Move</string>
+    <string name="browse_move_desc">Pick the destination folder. Moving keeps the file names, encrypted ones included, unchanged.</string>
+    <string name="browse_move_empty">This folder has no subfolders</string>
+    <string name="browse_move_failed">Move failed</string>
+    <string name="browse_move_here">Move here</string>
+    <string name="browse_move_into_itself">Cannot move a folder into itself</string>
+    <string name="browse_move_same_folder">Already in this folder</string>
+    <string name="browse_move_title">Move to folder</string>
+    <string name="browse_move_up">Up one level</string>
+    <string name="browse_moved">Moved %1$s item(s)</string>
     <string name="browse_new_folder">New folder</string>
     <string name="browse_new_name">New name</string>
     <string name="browse_nothing_here">Nothing here</string>

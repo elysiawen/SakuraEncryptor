@@ -42,6 +42,16 @@
     <string name="browse_item_deleted">已删除 %1$s 项</string>
     <string name="browse_item_selected">已选择 %1$s 项</string>
     <string name="browse_manage_profiles">管理配置</string>
+    <string name="browse_move">移动</string>
+    <string name="browse_move_desc">选择目标文件夹。移动不会改变文件名，加密名称保持原样。</string>
+    <string name="browse_move_empty">这个文件夹里没有子文件夹</string>
+    <string name="browse_move_failed">移动失败</string>
+    <string name="browse_move_here">移动到此处</string>
+    <string name="browse_move_into_itself">不能移动文件夹到它自己里面</string>
+    <string name="browse_move_same_folder">已经在这个文件夹里</string>
+    <string name="browse_move_title">移动到文件夹</string>
+    <string name="browse_move_up">上一级</string>
+    <string name="browse_moved">已移动 %1$s 项</string>
     <string name="browse_new_folder">新建文件夹</string>
     <string name="browse_new_name">新名称</string>
     <string name="browse_nothing_here">这里是空的</string>

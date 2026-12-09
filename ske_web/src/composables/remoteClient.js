@@ -219,6 +219,42 @@ export async function rename(ctx, absPath, newName) {
     return json.data
 }
 
+/**
+ * Move entries by name from one directory into another.
+ *
+ * Both backends expose the same `fs/move` endpoint. Names are the opaque stored
+ * leaves — moving must not re-encrypt them — so the caller passes the names it
+ * read from the listing and the two directory paths, never full file paths.
+ */
+export async function move(ctx, srcDir, dstDir, names) {
+    const res = await fetch(`${ctx.server}/api/fs/move`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: ctx.token,
+        },
+        body: JSON.stringify({ src_dir: srcDir, dst_dir: dstDir, names }),
+    })
+    const json = await res.json()
+    if (json.code !== 200) throw new Error(json.message || t('errors.moveFailed'))
+    return json.data
+}
+
+/** Copy entries by name; used when a driver has no `fs/move`. */
+export async function copy(ctx, srcDir, dstDir, names) {
+    const res = await fetch(`${ctx.server}/api/fs/copy`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: ctx.token,
+        },
+        body: JSON.stringify({ src_dir: srcDir, dst_dir: dstDir, names }),
+    })
+    const json = await res.json()
+    if (json.code !== 200) throw new Error(json.message || t('errors.copyFailed'))
+    return json.data
+}
+
 /** Create a directory. */
 export async function mkdir(ctx, absPath) {
     const res = await fetch(`${ctx.server}/api/fs/mkdir`, {

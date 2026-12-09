@@ -126,7 +126,7 @@ cd ske_android
 # 产物：app/build/outputs/apk/openlist/debug/app-openlist-debug.apk
 ```
 
-`assembleDebug` 会一次构建两个 flavor。`openlist` 变体依赖 `app/libs/openlistlib.aar`（28 MB，不入库），文件缺失时构建直接报错；需要时用 `ske_android/openlist-lib/build.ps1` 重新生成，该脚本要求 Go、gomobile、Android SDK 与 NDK，默认只编 `android/arm64`，要给模拟器用加 `-Targets "android/arm64,android/amd64"`。
+`assembleDebug` 会一次构建两个 flavor。`openlist` 变体依赖 `app/libs/openlistlib.aar`（约 32 MB，不入库），由 `ske_android/openlist-lib/build.ps1` 用 gomobile 生成。脚本默认跟随 OpenList 上游的**最新 release**：Windows 上执行 `assembleOpenlistDebug` 会先自动运行它，版本没变时只花一次 Release 查询；`-Popenlist.autoUpdate=false` 可关闭自动更新，`-Tag vX.Y.Z` 可固定版本。脚本要求 Go、gomobile、Android SDK 与 NDK，默认只编 `android/arm64`，要给模拟器用加 `-Targets "android/arm64,android/amd64"`；CI 在 Linux 上由发布流水线显式运行同一脚本。
 
 应用启动后**直接进入主界面，不需要任何账号**：
 
@@ -162,7 +162,7 @@ cd ske_android
 安卓客户端复用完全相同的 `.ske` 版本 001 格式（字节级兼容，见 `ske_android/app/src/test`）。播放时通过 Media3 自定义 `DataSource` 按需拉取密文块——远端走 HTTP Range、本地走 SAF 随机读——在内存中解密后喂给播放器，因此拖动进度条时只会下载所覆盖的块。已解密的块由内存 LRU 复用；另有可选的两层磁盘缓存：缩略图（默认开启，128 MB）与解密后的媒体块（默认关闭，1 GB），写在应用私有的 `cache/` 目录，超出上限按最久未用淘汰，锁定、关闭开关或系统清理缓存时清空。
 
 ### 安卓内置服务器（`openlist` 变体）
-内置服务器走的是另一条路：`openlist-lib/build.ps1` 用 gomobile 把 OpenList（默认 v4.2.9）编成 AAR，运行时在应用进程内启动，只监听回环地址，配置与数据放在应用私有目录，同一网络里的其他设备看不到它；保活靠前台 `dataSync` 服务，Android 15 的超时会连带停掉服务，下次打开应用重新拉起。
+内置服务器走的是另一条路：`openlist-lib/build.ps1` 用 gomobile 把 OpenList（默认跟随上游最新 release，可用 `-Tag` 固定）编成 AAR，运行时在应用进程内启动，只监听回环地址，配置与数据放在应用私有目录，同一网络里的其他设备看不到它；保活靠前台 `dataSync` 服务，Android 15 的超时会连带停掉服务，下次打开应用重新拉起。
 
 ### 桌面端实现
 桌面端把 Electron 主进程当作唯一能接触磁盘与网盘的一侧，渲染进程只通过 IPC 请求目录列表、缩略图与媒体流，密码不出主进程。

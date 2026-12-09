@@ -400,6 +400,12 @@ export function registerIpc({
 
   handle('embedded:reinstall', async (_e, backendId) => embeddedPayload(await embedded.reinstall(backendId)))
 
+  /** Ask upstream for the newest release; nothing is downloaded. */
+  handle('embedded:checkUpdate', async () => ({ update: await embedded.checkUpdate() }))
+
+  /** Install the latest release and restart the server when it was running. */
+  handle('embedded:update', async () => embeddedPayload(await embedded.update()))
+
   handle('embedded:setBackend', async (_e, backendId) => embeddedPayload(await embedded.setBackend(backendId)))
 
   handle('embedded:setPort', async (_e, port) => embeddedPayload(await embedded.setPort(port)))
@@ -599,6 +605,11 @@ export function registerIpc({
   handle('cloud:remove', (_e, { sessionId, path } = {}) => {
     if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
     return cloud.remove(sessionId, path)
+  })
+
+  handle('cloud:move', (_e, { sessionId, paths, destination } = {}) => {
+    if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
+    return cloud.move(sessionId, paths, destination)
   })
 
   // --- media ---------------------------------------------------------------

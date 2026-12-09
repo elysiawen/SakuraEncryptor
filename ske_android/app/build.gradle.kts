@@ -180,3 +180,74 @@ tasks.configureEach {
         dependsOn(verifyOpenListLib)
     }
 }
+
+// The embedded OpenList is a compiled Go artifact, so "use the newest version"
+// means rebuilding the AAR before the flavor compiles. On Windows a PowerShell
+// is always available; other platforms keep the explicit-step workflow (CI runs
+// openlist-lib/build.ps1 before Gradle). The script resolves upstream's latest
+// release and skips when the tag and wrapper are unchanged, so a normal build
+// pays for one release-lookup request, not for a rebuild.
+val openListScript = rootProject.layout.projectDirectory.file("openlist-lib/build.ps1")
+val autoUpdateOpenList = providers.gradleProperty("openlist.autoUpdate")
+    .map { it.toBoolean() }
+    .orElse(true)
+    .get()
+val isWindows = System.getProperty("os.name").lowercase().contains("win")
+
+if (isWindows && autoUpdateOpenList && openListScript.asFile.exists()) {
+    // Prefer the absolute path: a Gradle daemon does not always inherit PATH
+    // entries added by the shell that launched it.
+    val powershell = System.getenv("SystemRoot")
+        ?.let { "$it\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" }
+        ?.takeIf { rootProject.file(it).exists() }
+        ?: "powershell"
+
+    val refreshOpenList = tasks.register<Exec>("refreshOpenList") {
+        group = "build"
+        description = "Resolve the latest OpenList release and rebuild libs/openlistlib.aar"
+        workingDir = rootProject.projectDir
+        commandLine(
+            powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", openListScript.asFile.absolutePath,
+            "-Tag", "latest",
+        )
+        isIgnoreExitValue = true
+        var aarStampBefore = -1L
+        doFirst {
+            val aar = openListAar.asFile
+            aarStampBefore = if (aar.exists()) aar.lastModified() * 1000 + aar.length() else -1L
+        }
+        doLast {
+            val aar = openListAar.asFile
+            val exit = executionResult.get().exitValue
+            val stampAfter = if (aar.exists()) aar.lastModified() * 1000 + aar.length() else -1L
+            if (exit != 0) {
+                if (!aar.exists()) {
+                    throw GradleException(
+                        "自动更新内置 OpenList 失败（exit $exit），且 ${aar} 不存在。" +
+                            "请联网后重试，或手动运行 openlist-lib/build.ps1 -Tag vX.Y.Z。"
+                    )
+                }
+                logger.warn("自动更新内置 OpenList 失败（exit $exit），继续使用现有 ${aar.name}。")
+            } else if (stampAfter != aarStampBefore) {
+                // A changed AAR means new native inputs. Remove the previous
+                // APK: the packaging step can otherwise append the new entries
+                // onto the old file, and the APK grows by the old .so size.
+                project.delete(
+                    fileTree(layout.buildDirectory.dir("outputs/apk/openlist")) {
+                        include("**/*.apk")
+                    }
+                )
+            }
+        }
+    }
+
+    // `pre…Build` runs before the flavor's compile tasks, i.e. before the AAR
+    // is read from the dependency configuration. `-Popenlist.autoUpdate=false`
+    // restores the old "the AAR must already be there" behaviour.
+    tasks.configureEach {
+        if (name.startsWith("preOpenlist") && name.endsWith("Build")) {
+            dependsOn(refreshOpenList)
+        }
+    }
+}

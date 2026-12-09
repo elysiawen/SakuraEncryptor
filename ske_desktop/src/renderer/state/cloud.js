@@ -143,6 +143,25 @@ export async function removeEntry(path) {
 }
 
 /**
+ * Move entries into another folder.
+ *
+ * The main process keeps the stored names, so moving an encrypted file does not
+ * re-encrypt it. Re-listing afterwards is enough: both folders are marked stale
+ * on the main side, so the server's directory cache is bypassed for this one
+ * read.
+ */
+export async function moveEntries(paths, destination) {
+  const res = await window.ske.cloud.move({
+    sessionId: cloud.sessionId,
+    paths,
+    destination,
+  })
+  if (!res?.ok) throw new Error(res?.error || t('errors.moveFailed'))
+  await load(cloud.path)
+  return res
+}
+
+/**
  * Delete several entries in one go.
  *
  * The server deletes one path per call, so this loops and re-lists once

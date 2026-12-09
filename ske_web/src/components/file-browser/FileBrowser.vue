@@ -71,6 +71,11 @@
           <div v-if="menu.item" class="ctx-item" @click="startRename">
             <span>✏️</span> {{ t('browser.rename') }}
           </div>
+          <!-- Local entries are picked `File` handles with no remote path to
+               move between, so the action only exists for a cloud account. -->
+          <div v-if="menu.item && isRemote" class="ctx-item" @click="startMove">
+            <span>📦</span> {{ t('browser.move') }}
+          </div>
           <!-- Only a container has anything stored inside to look at. -->
           <div
             v-if="menu.item && !menu.item.is_dir && isContainer(menu.item)"
@@ -166,6 +171,49 @@
       </template>
     </n-modal>
 
+    <!-- Move To Folder -->
+    <n-modal v-model:show="move.show" preset="card" :title="t('browser.moveTitle')" class="ske-modal" style="max-width: 440px;">
+      <p class="modal-desc">{{ t('browser.moveDesc') }}</p>
+      <div class="move-path-row">
+        <n-button class="move-up" size="small" quaternary :disabled="move.loading || move.path === '/'" @click="moveUp">
+          {{ t('browser.moveUp') }}
+        </n-button>
+        <span class="move-path" :title="movePathLabel">{{ movePathLabel }}</span>
+      </div>
+      <div class="move-folders">
+        <p v-if="!move.loading && !move.folders.length" class="modal-desc move-empty">
+          {{ t('browser.moveEmpty') }}
+        </p>
+        <button
+          v-for="folder in move.folders"
+          :key="folder.path"
+          class="move-folder"
+          type="button"
+          :disabled="move.loading || move.busy"
+          @click="enterMoveFolder(folder)"
+        >
+          <span class="move-folder-icon">📁</span>
+          <span class="move-folder-name">{{ folder.name }}</span>
+        </button>
+      </div>
+      <p v-if="moveBlocked" class="move-blocked">{{ moveBlocked }}</p>
+      <p v-if="move.error" class="move-error">{{ move.error }}</p>
+      <template #action>
+        <div class="modal-actions">
+          <n-button class="modal-btn" quaternary :disabled="move.busy" @click="move.show = false">{{ t('common.cancel') }}</n-button>
+          <n-button
+            class="modal-btn"
+            type="primary"
+            :loading="move.busy"
+            :disabled="move.loading || !!moveBlocked"
+            @click="doMove"
+          >
+            {{ t('browser.moveHere') }}
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- Delete Confirm -->
     <n-modal v-model:show="del.show" preset="card" :title="t('browser.confirmDeleteTitle')" class="ske-modal" style="max-width: 380px;">
       <p class="modal-desc">{{ t('browser.confirmDeleteBody', { name: del.item?.decName }) }}</p>
@@ -187,7 +235,7 @@ import FileGrid from './FileGrid.vue'
 import { getNameKeyFromSession, getPasswordFromSession, decryptName, encryptName, encryptFileContent } from '../../composables/useCrypto.js'
 import { globalState } from '../../composables/useGlobalState.js'
 import { getFileType, getTypeFromMime } from '../../composables/useFileDetection.js'
-import { renameItem, deleteItems, makeDir, getFileInfo, uploadFile as uploadRemoteFile } from '../../composables/useRemoteStorage.js'
+import { renameItem, deleteItems, moveItems, makeDir, getFileInfo, uploadFile as uploadRemoteFile } from '../../composables/useRemoteStorage.js'
 import { useFabManager, FAB_BASE_DESKTOP, FAB_BASE_MOBILE, FAB_SIZE, FAB_GAP } from '../../composables/useFabManager.js'
 import { useDownloadManager } from '../../composables/useDownloadManager.js'
 import { buildDecryptProxyUrl, isEncryptedFileName, toDownloadUrl } from '../../composables/useFileDownload.js'
@@ -238,7 +286,7 @@ const metaVisible = ref(false)
 function openMenu(e, item) {
   const pad = 8
   const menuWidth = 160
-  const menuHeight = 180
+  const menuHeight = 220
   let x = e.clientX
   let y = e.clientY
   if (x + menuWidth > window.innerWidth) x = window.innerWidth - menuWidth - pad
@@ -500,6 +548,130 @@ async function doRename() {
     error.value = err.message || t('errors.renameFailed')
   } finally {
     rename.loading = false
+  }
+}
+
+// ── Move ──
+const move = reactive({
+  show: false,
+  item: null,
+  /** The folder the entry came from, as an encrypted path. */
+  from: '/',
+  /** The folder currently shown in the picker, also encrypted. */
+  path: '/',
+  crumbs: [],
+  folders: [],
+  loading: false,
+  busy: false,
+  error: '',
+})
+
+const movePathLabel = computed(
+  () => move.crumbs.map((crumb) => crumb.label).join(' / ') || '/',
+)
+
+/**
+ * Why the folder on screen cannot be the destination, or `''` when it can.
+ *
+ * The paths are the *encrypted* ones the API sees, so comparing them is exact:
+ * a plaintext name comparison would miss two entries whose tokens differ.
+ */
+const moveBlocked = computed(() => {
+  if (!move.item) return ''
+  if (move.path === move.from) return t('browser.moveSameFolder')
+  if (!move.item.is_dir) return ''
+  const sourcePath = joinPath(move.from, move.item.encName)
+  if (move.path === sourcePath || move.path.startsWith(`${sourcePath}/`)) {
+    return t('browser.moveIntoItself')
+  }
+  return ''
+})
+
+/** Root-to-folder trail for the browse path the dialog opened in. */
+function currentCrumbs(path) {
+  const segments = String(path).split('/').filter(Boolean)
+  const labels = globalState.decryptedSegments || []
+  const crumbs = [{ label: t('topbar.root'), path: '/' }]
+  let acc = ''
+  segments.forEach((segment, index) => {
+    acc += `/${segment}`
+    crumbs.push({ label: labels[index] || segment, path: acc })
+  })
+  return crumbs
+}
+
+/** List one folder of the destination tree, folders only. */
+async function loadMoveFolder(path, crumbs) {
+  move.loading = true
+  move.error = ''
+  try {
+    const res = await props.listFn(path, false)
+    const nameKey = await getNameKeyFromSession()
+    const folders = []
+    for (const entry of res.content || []) {
+      if (!entry.is_dir) continue
+      const encName = entry.name
+      const label = nameKey ? (await decryptName(encName, nameKey)) || encName : encName
+      folders.push({ name: label, encName, path: joinPath(path, encName) })
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name, locale.value))
+    move.path = path
+    move.crumbs = crumbs
+    move.folders = folders
+  } catch (err) {
+    // Keep the dialog open: the list is empty, but "up" and a retry still work.
+    move.folders = []
+    move.error = err?.message || t('errors.readFolderFailed')
+  } finally {
+    move.loading = false
+  }
+}
+
+function startMove() {
+  const item = menu.item
+  closeMenu()
+  if (!item || !isRemote.value) return
+  const from = getRoutePath()
+  move.item = item
+  move.from = from
+  move.error = ''
+  move.show = true
+  loadMoveFolder(from, currentCrumbs(from))
+}
+
+function moveUp() {
+  if (move.loading) return
+  const parent = move.crumbs[move.crumbs.length - 2]
+  if (!parent) return
+  loadMoveFolder(parent.path, move.crumbs.slice(0, -1))
+}
+
+function enterMoveFolder(folder) {
+  if (move.loading || move.busy) return
+  loadMoveFolder(folder.path, [...move.crumbs, { label: folder.name, path: folder.path }])
+}
+
+async function doMove() {
+  if (!move.item || moveBlocked.value) return
+  move.busy = true
+  move.error = ''
+  try {
+    // The leaf is the stored name from the listing: a move must not re-encrypt
+    // it, or the file would come back under a token nothing points at.
+    await moveItems(move.from, [move.item.encName], move.path)
+    // The server's directory cache for the destination predates the move;
+    // force a re-scan now so opening it later shows the file that just arrived.
+    try {
+      await props.listFn?.(move.path, true)
+    } catch {
+      // The move itself succeeded; the stale listing is a cosmetic problem.
+    }
+    move.show = false
+    await loadCurrentPath(false, true)
+  } catch (err) {
+    move.error = err?.message || t('errors.moveFailed')
+  } finally {
+    move.busy = false
   }
 }
 
@@ -930,6 +1102,85 @@ watch(
 
 .modal-option {
   margin-top: 14px;
+}
+
+/* ── Move dialog ── */
+.move-path-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.move-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.move-folders {
+  margin-top: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.move-empty {
+  margin: 0;
+  padding: 14px;
+}
+
+.move-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.move-folder:last-child {
+  border-bottom: none;
+}
+
+.move-folder:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.move-folder:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.move-folder-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-blocked {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--warning, #d97706);
+}
+
+.move-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--danger);
 }
 
 .upload-file-list {

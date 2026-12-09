@@ -2,6 +2,8 @@
 <resources>
 
     <string name="remote_failed_read_response">Failed to read the response</string>
+    <string name="remote_move_copied_not_removed">Copied to the destination, but deleting the source failed: %1$s</string>
+    <string name="remote_move_unsupported">This storage driver supports neither moving nor copying, so the files cannot be moved here</string>
     <string name="remote_network_request_failed">Network request failed: %1$s</string>
     <string name="remote_request_failed_http">Request failed (HTTP %1$s)</string>
     <string name="remote_server_returned_download_url">The server returned no download URL for %1$s</string>
