@@ -993,7 +993,7 @@ async function pickUploads() {
   upload.show = true
 }
 
-async function submitUpload({ encrypt, transcode, verdicts }) {
+async function submitUpload({ encrypt, transcode, verdicts, covers }) {
   upload.busy = true
   upload.error = ''
   try {
@@ -1006,6 +1006,8 @@ async function submitUpload({ encrypt, transcode, verdicts }) {
       // the queue does not probe the same files again.
       transcode: transcode ?? null,
       verdicts: verdicts || null,
+      // Per-file cover images the dialog collected, keyed by source path.
+      covers: covers || null,
     })
     upload.ids = (jobs || []).map((job) => job.id)
     upload.show = false

@@ -476,7 +476,12 @@ export class UploadQueue {
    * itself runs here so a batch is never queued with a verdict the UI has not
    * already shown.
    *
-   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string } | string)[], encrypt?: boolean, transcode?: 'auto'|'off'|null, verdicts?: Record<string, object> }} input
+   * `covers` maps a source path to a user-chosen cover image. Each row is one
+   * file, so a batch can carry a different cover per video; the workbench's
+   * rule applies here too — video only, because a still image is its own
+   * preview and a cover would only replace it with another picture.
+   *
+   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string } | string)[], encrypt?: boolean, transcode?: 'auto'|'off'|null, verdicts?: Record<string, object>, covers?: Record<string, string> }} input
    */
   add({
     sessionId,
@@ -485,11 +490,25 @@ export class UploadQueue {
     encrypt = true,
     transcode = null,
     verdicts = null,
+    covers = null,
   } = {}) {
     const list = (Array.isArray(files) ? files : [])
       .map((file) => (typeof file === 'string' ? { path: file } : file))
       .filter((file) => file?.path)
     if (!list.length) throw new Error(t('errors.noFiles'))
+
+    // Reject a cover that does not belong to the batch before any job exists:
+    // a stale path must not silently become "no cover" or attach to the wrong
+    // file, and a still image has no frame to replace.
+    if (covers && typeof covers === 'object') {
+      for (const [srcPath, coverPath] of Object.entries(covers)) {
+        if (!coverPath) continue
+        if (!list.some((file) => file.path === srcPath)) {
+          throw new Error(t('errors.coverFileUnknown'))
+        }
+        if (!isVideoFile(srcPath)) throw new Error(t('errors.coverVideoOnly'))
+      }
+    }
 
     // Resolve once per batch: it validates the session and fails before any
     // job is created, so the UI never shows rows that can only fail.
@@ -517,6 +536,8 @@ export class UploadQueue {
          */
         transcode,
         verdict: verdicts?.[file.path] || null,
+        /** Cover image for this file, or null to sample a frame. */
+        coverPath: covers?.[file.path] || null,
         transcoded: false,
         transcodeRatio: 0,
         /** Server-side task id, once AList has queued the storage write. */
@@ -558,7 +579,7 @@ export class UploadQueue {
    * offering a transcode that would also fail.
    *
    * @param {(string|{path: string})[]} files
-   * @returns {Promise<{ checked: number, blocked: object[] }>}
+   * @returns {Promise<{ checked: number, blocked: object[], videos: string[] }>}
    */
   async inspect(files = []) {
     const paths = (Array.isArray(files) ? files : [])
@@ -566,9 +587,12 @@ export class UploadQueue {
       .filter(Boolean)
 
     const blocked = []
+    /** Every video in the batch, so the dialog knows which rows can carry a cover. */
+    const videos = []
     let checked = 0
     for (const filePath of paths) {
       if (!isVideoFile(filePath)) continue
+      videos.push(filePath)
       let verdict
       try {
         verdict = await inspectVideo(filePath)
@@ -602,7 +626,7 @@ export class UploadQueue {
         verdict,
       })
     }
-    return { checked, blocked }
+    return { checked, blocked, videos }
   }
 
   #pump() {
@@ -707,8 +731,9 @@ export class UploadQueue {
         temp = path.join(this.tempDir, `${job.id}.ske`)
 
         // Same preview the local encryptor embeds, so an uploaded image gets a
-        // tile without any extra round trip.
-        const thumbnail = await makeThumbnail(sourcePath)
+        // tile without any extra round trip. A chosen cover replaces the
+        // sampled frame, exactly like the encryption workbench.
+        const thumbnail = await makeThumbnail(sourcePath, { coverPath: job.coverPath })
         await encryptFile({
           src: sourcePath,
           dst: temp,

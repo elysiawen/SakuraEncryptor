@@ -186,7 +186,7 @@ import { useI18n } from 'vue-i18n'
 import FileGrid from './FileGrid.vue'
 import { getNameKeyFromSession, getPasswordFromSession, decryptName, encryptName, encryptFileContent } from '../../composables/useCrypto.js'
 import { globalState } from '../../composables/useGlobalState.js'
-import { getFileType } from '../../composables/useFileDetection.js'
+import { getFileType, getTypeFromMime } from '../../composables/useFileDetection.js'
 import { renameItem, deleteItems, makeDir, getFileInfo, uploadFile as uploadRemoteFile } from '../../composables/useRemoteStorage.js'
 import { useFabManager, FAB_BASE_DESKTOP, FAB_BASE_MOBILE, FAB_SIZE, FAB_GAP } from '../../composables/useFabManager.js'
 import { useDownloadManager } from '../../composables/useDownloadManager.js'
@@ -683,7 +683,37 @@ function scanLocalFiles(path) {
   return Array.from(contents.values())
 }
 
-function handleClick(item) {
+/**
+ * The media type a container reports about itself.
+ *
+ * The listing derives its type from the decrypted name, which is only a guess:
+ * a container whose name lost its extension reads as "file" while the block it
+ * stores still says video/audio/image. Asking costs one short range read of
+ * the raw container, exactly like the desktop client's `probeKind`.
+ *
+ * `''` means "no answer" — an unreadable or metadata-less container keeps its
+ * name-based verdict instead of being reported as something it might not be.
+ */
+async function probeStoredType(absPath) {
+  try {
+    let source
+    if (isRemote.value) {
+      const info = await getFileInfo(absPath)
+      if (!info.url) return ''
+      source = { url: info.url, isLocal: false }
+    } else {
+      source = { url: `/ske-local/${String(absPath).replace(/^\/+/, '')}`, isLocal: true }
+    }
+    // A fresh reader: this is a throwaway probe, not the metadata dialog.
+    const probe = useMetadata()
+    const result = await probe.read(source, { noKeyMessage: t('meta.noKey') })
+    return getTypeFromMime(result?.meta?.mime || '')
+  } catch {
+    return ''
+  }
+}
+
+async function handleClick(item) {
   const path = getRoutePath()
 
   if (item.is_dir) {
@@ -699,7 +729,15 @@ function handleClick(item) {
       ? (path === '/' ? '/' + item.encName : path + '/' + item.encName)
       : item.path
 
-    const type = getFileType(item.decName)
+    let type = getFileType(item.decName)
+    // A name that says nothing is not a verdict. Only a container can answer
+    // (its metadata block is inside the ciphertext), so plain files keep
+    // falling through as before.
+    if (type === 'file' && item.encrypted) {
+      const stored = await probeStoredType(filePath)
+      if (stored) type = stored
+    }
+
     if (isRemote.value) {
       if (type === 'video') router.push('/play' + filePath)
       else if (type === 'audio') router.push('/listen' + filePath)

@@ -60,6 +60,9 @@ export async function prepareUploads(paths) {
  *
  * `verdicts` carries the probe results the dialog already showed, keyed by path,
  * so the queue does not spawn ffprobe a second time per file.
+ *
+ * `covers` maps a source path to the image the user picked for it. Each upload
+ * row is a single file, so a batch can give every video its own cover.
  */
 export async function enqueueUploads({
   sessionId,
@@ -68,6 +71,7 @@ export async function enqueueUploads({
   encrypt = true,
   transcode = null,
   verdicts = null,
+  covers = null,
 }) {
   // Reactive proxies cannot cross IPC: structured clone rejects a Vue proxy
   // with a bare "An object could not be cloned", which reads like a main
@@ -78,13 +82,30 @@ export async function enqueueUploads({
     size: file.size,
   }))
 
+  // Same reason as `files`: the dialog keeps probe results in reactive state,
+  // so every verdict is a Vue proxy and would break the structured clone.
+  // A JSON round-trip is enough — verdicts only hold strings, numbers and
+  // booleans, and the main process treats missing fields as defaults.
+  const plainVerdicts = verdicts ? JSON.parse(JSON.stringify(verdicts)) : null
+
+  // Values are paths (strings), but the object itself still comes from reactive
+  // state; rebuild it so no proxy reaches the structured clone.
+  const plainCovers = covers && typeof covers === 'object'
+    ? Object.fromEntries(
+        Object.entries(covers)
+          .filter(([, coverPath]) => typeof coverPath === 'string' && coverPath)
+          .map(([srcPath, coverPath]) => [srcPath, coverPath]),
+      )
+    : null
+
   const res = await window.ske.uploads.add({
     sessionId,
     path,
     files: plainFiles,
     encrypt,
     transcode,
-    verdicts,
+    verdicts: plainVerdicts,
+    covers: plainCovers,
   })
   if (!res?.ok) throw new Error(res?.error || t('errors.enqueueUploadFailed'))
   if (res.uploads) uploads.items = res.uploads

@@ -64,8 +64,24 @@
 
     <div class="files">
       <div v-for="file in files" :key="file.path" class="file">
-        <span class="name">{{ file.name }}</span>
-        <span class="size mono">{{ formatSize(file.size) }}</span>
+        <div class="file-row">
+          <span class="name" :title="file.name">{{ file.name }}</span>
+          <span class="size mono">{{ formatSize(file.size) }}</span>
+        </div>
+        <!-- Only videos: a still image is its own preview, and a cover would
+             just replace one picture with another. Hidden while encryption is
+             off, because a plain upload writes no container to carry it. -->
+        <div v-if="encrypt && videos.includes(file.path)" class="file-cover">
+          <span class="cover-state" :class="{ chosen: covers[file.path] }">
+            {{ covers[file.path] ? $t('encrypt.coverBadge') : $t('encrypt.coverAuto') }}
+          </span>
+          <button class="link" type="button" @click="pickCover(file)">
+            {{ covers[file.path] ? $t('encrypt.coverChange') : $t('encrypt.coverChoose') }}
+          </button>
+          <button v-if="covers[file.path]" class="link" type="button" @click="clearCover(file)">
+            {{ $t('encrypt.coverClear') }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -101,6 +117,22 @@ const encrypt = ref(true)
 const transcode = ref(false)
 const checking = ref(false)
 const blocked = ref([])
+/** Videos in this batch: only they can carry a cover. */
+const videos = ref([])
+/** Source path → chosen cover image, for the videos the user picked one for. */
+const covers = ref({})
+
+/**
+ * A batch made only of `.ske` files is already a container: encrypting it
+ * again would produce `.ske.ske` and hide the original tree from the library.
+ * Such a batch therefore opens with the switch off; one plain file is enough
+ * to keep the safe default on.
+ */
+const allEncrypted = computed(
+  () =>
+    props.files.length > 0 &&
+    props.files.every((file) => /\.ske$/i.test(file.name || file.path || '')),
+)
 
 const fixableCount = computed(() => blocked.value.filter((item) => item.fixable).length)
 const unfixableCount = computed(() => blocked.value.filter((item) => !item.fixable).length)
@@ -162,11 +194,13 @@ async function runCheck() {
 
   checking.value = true
   blocked.value = []
+  videos.value = []
   transcode.value = false
   try {
     const res = await window.ske.uploads.inspect({ files: props.files.map((f) => f.path) })
     if (res?.ok && Array.isArray(res.blocked)) {
       blocked.value = res.blocked
+      videos.value = Array.isArray(res.videos) ? res.videos : []
       // Default the box on only for files that will not play at all. A file
       // that merely seeks slowly still plays, so re-encoding it should be the
       // user's explicit choice, not something they have to notice and undo.
@@ -186,7 +220,8 @@ watch(
   () => props.visible,
   (visible) => {
     if (visible) {
-      encrypt.value = true
+      encrypt.value = !allEncrypted.value
+      covers.value = {}
       runCheck()
     }
   },
@@ -195,9 +230,25 @@ watch(
 watch(
   () => props.files,
   () => {
+    // A new batch replaces the old one: a cover picked for a file that is no
+    // longer in it would be rejected by the queue as unknown.
+    covers.value = {}
     if (props.visible) runCheck()
   },
 )
+
+/** Pick one video's cover; the batch itself is untouched. */
+async function pickCover(file) {
+  const res = await window.ske.dialog.pickCover()
+  if (!res?.ok || !res.path) return
+  covers.value = { ...covers.value, [file.path]: res.path }
+}
+
+function clearCover(file) {
+  const next = { ...covers.value }
+  delete next[file.path]
+  covers.value = next
+}
 
 function cancel() {
   if (props.busy) return
@@ -211,6 +262,8 @@ function submit() {
     // `null` means the question never came up: the queue then uploads as-is.
     transcode: blocked.value.length ? (transcode.value ? 'auto' : 'off') : null,
     verdicts: Object.fromEntries(blocked.value.map((item) => [item.path, item.verdict])),
+    // Only when encrypting: a plain upload writes no container to put it in.
+    covers: encrypt.value ? { ...covers.value } : null,
   })
 }
 </script>
@@ -316,11 +369,46 @@ function submit() {
 
 .file {
   display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.file-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 6px;
-  font-size: 12px;
+}
+
+/* One line per video: the current state on the left, the actions on the right.
+   Kept inside the file row rather than in its own list, so a batch of videos
+   still reads as one list instead of growing a second one beside it. */
+.file-cover {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 1px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cover-state.chosen {
+  color: var(--accent);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
 }
 
 .name {

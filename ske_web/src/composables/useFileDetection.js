@@ -42,6 +42,21 @@ export function getFileType(name) {
   return 'file'
 }
 
+/**
+ * The type a stored MIME string describes.
+ *
+ * The counterpart of [getFileType] for callers that have a container's own
+ * metadata instead of a name: a name that lost its extension no longer says
+ * anything, while the block inside still does.
+ */
+export function getTypeFromMime(mime = '') {
+  const type = String(mime).toLowerCase()
+  if (type.startsWith('image/')) return 'image'
+  if (type.startsWith('video/')) return 'video'
+  if (type.startsWith('audio/')) return 'audio'
+  return 'file'
+}
+
 export function getFileIcon(item) {
   if (item.is_dir || item.isDir) return '📁'
   const type = getFileType(item.decName || item.name)
