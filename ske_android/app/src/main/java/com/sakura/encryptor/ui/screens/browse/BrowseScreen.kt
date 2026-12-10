@@ -66,6 +66,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,9 +83,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.sakura.encryptor.core.alist.DecryptedEntry
 import com.sakura.encryptor.core.media.PreviewCache
+import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.player.MediaKind
 import com.sakura.encryptor.core.player.MediaTypes
 import com.sakura.encryptor.ui.appContainer
@@ -107,6 +111,7 @@ fun BrowseScreen(
     onGoLocal: () -> Unit,
 ) {
     val container = appContainer()
+    val context = LocalContext.current
     val viewModel = rememberAppViewModel { c ->
         BrowseViewModel(
             repository = c.remoteRepository,
@@ -117,6 +122,7 @@ fun BrowseScreen(
             profileRepository = c.profileRepository,
             cipherBlockSourceFactory = c.cipherBlockSourceFactory,
             previews = c.previewLoader,
+            context = context,
         )
     }
 
@@ -129,8 +135,6 @@ fun BrowseScreen(
     val unlocked by container.vault.isUnlockedFlow.collectAsStateWithLifecycle()
     val restoreFinished by container.vault.restoreFinished.collectAsStateWithLifecycle()
     val loggedIn by container.remoteRepository.isLoggedInFlow.collectAsStateWithLifecycle()
-
-    val context = LocalContext.current
 
     // Hoisted out of the LazyColumn branch: while data reloads the list leaves
     // the composition, and a state held inside it would be rebuilt empty — the
@@ -196,6 +200,13 @@ fun BrowseScreen(
     var pendingUpload by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var encryptUpload by remember { mutableStateOf(true) }
+    /** Sources the probe flagged, with the verdict the plan will read. */
+    var pendingIssues by remember {
+        mutableStateOf<Map<Uri, Streamability.Verdict>>(emptyMap())
+    }
+    /** The subset the user agreed to re-encode. */
+    var pendingTranscode by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var probingUpload by remember { mutableStateOf(false) }
 
     val uploadPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -204,6 +215,20 @@ fun BrowseScreen(
             encryptUpload = true
             pendingNames = viewModel.suggestedUploadNames(uris)
             pendingUpload = uris
+            pendingIssues = emptyMap()
+            pendingTranscode = emptySet()
+            // Probing reads every video with a demuxer, so it happens off the
+            // main thread and only for the videos in the selection.
+            probingUpload = true
+            scope.launch {
+                val issues = withContext(Dispatchers.IO) { viewModel.inspectForUpload(uris) }
+                pendingIssues = issues
+                // Files that cannot stream are the ones the user came here to
+                // fix, so they start switched on; a healthy file is never
+                // re-encoded by default.
+                pendingTranscode = issues.keys
+                probingUpload = false
+            }
         }
     }
 
@@ -589,6 +614,9 @@ fun BrowseScreen(
         val clearPending = {
             pendingUpload = emptyList()
             pendingNames = emptyList()
+            pendingIssues = emptyMap()
+            pendingTranscode = emptySet()
+            probingUpload = false
         }
         AlertDialog(
             onDismissRequest = clearPending,
@@ -625,13 +653,79 @@ fun BrowseScreen(
                         onText = t(R.string.browse_content_filename_both_encrypted_ske_only),
                         offText = t(R.string.browse_uploaded_clear_other_clients_open),
                     )
+
+                    // Only files that will not stream get a switch, and only
+                    // when encrypting: a clear upload sends the bytes untouched,
+                    // which is the whole point of that toggle.
+                    if (encryptUpload && probingUpload) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = t(R.string.encrypt_status_scanning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (encryptUpload && pendingIssues.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = t(
+                                R.string.encrypt_stream_issue_summary,
+                                pendingIssues.size,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        pendingIssues.forEach { (uri, verdict) ->
+                            val name = pendingNames.getOrElse(
+                                pendingUpload.indexOf(uri),
+                            ) { uri.lastPathSegment.orEmpty() }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = streamReasonFor(verdict),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Switch(
+                                    checked = uri in pendingTranscode,
+                                    onCheckedChange = { on ->
+                                        pendingTranscode = if (on) {
+                                            pendingTranscode + uri
+                                        } else {
+                                            pendingTranscode - uri
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = namesReady,
+                    enabled = namesReady && !probingUpload,
                     onClick = {
-                        viewModel.upload(pendingUpload, encryptUpload, pendingNames)
+                        viewModel.upload(
+                            uris = pendingUpload,
+                            encrypt = encryptUpload,
+                            names = pendingNames,
+                            transcode = pendingIssues.filterKeys { it in pendingTranscode },
+                        )
                         clearPending()
                     },
                 ) { Text(t(R.string.browse_upload)) }
@@ -837,6 +931,32 @@ private fun MoveToFolderDialog(
             }
         },
     )
+}
+
+/**
+ * Why the probe flagged a file, in the same words the encrypt screen uses.
+ *
+ * Shared rather than duplicated: both screens report the same verdict, and a
+ * second wording would make one file read like two different problems.
+ */
+@Composable
+private fun streamReasonFor(verdict: Streamability.Verdict): String = when (verdict.reason) {
+    Streamability.Reason.CONTAINER ->
+        t(R.string.encrypt_reason_container, verdict.container.uppercase())
+    Streamability.Reason.VIDEO_CODEC ->
+        t(R.string.encrypt_reason_video, verdict.videoCodec)
+    Streamability.Reason.AUDIO_CODEC ->
+        t(R.string.encrypt_reason_audio, verdict.audioCodec)
+    Streamability.Reason.NO_VIDEO ->
+        t(R.string.encrypt_reason_no_video)
+    Streamability.Reason.FRAGMENTED ->
+        t(R.string.encrypt_reason_fragmented)
+    Streamability.Reason.KEYFRAMES ->
+        t(R.string.encrypt_reason_keyframes)
+    Streamability.Reason.UNREADABLE ->
+        t(R.string.encrypt_reason_unreadable)
+    Streamability.Reason.OK ->
+        t(R.string.encrypt_status_ready)
 }
 
 /**

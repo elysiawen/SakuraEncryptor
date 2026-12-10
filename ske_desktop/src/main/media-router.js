@@ -136,16 +136,21 @@ class MediaSession {
     this.blocks = blocks
     this.plainSize = plainSize
 
-    // A media type inferred from the name is only as good as the name. A
-    // container renamed to `BROKEN.ske` would otherwise be served as
-    // octet-stream and refuse to play, even though it says what it holds.
-    // The stored type is the fallback — read once here, because the HTTP layer
-    // needs it on the very first request.
-    if (this.mime === 'application/octet-stream') {
-      const stored = await this.metadata()
-      if (stored && typeof stored.mime === 'string' && stored.mime) {
-        this.mime = stored.mime
-      }
+    // A media type inferred from the name is only as good as the name, and for a
+    // transcoded file the name is deliberately wrong: the container keeps the
+    // user's original name (`recording.mkv`) while its bytes are MP4, because
+    // renaming the user's file would be worse than a mismatched suffix. The
+    // stored type describes the actual bytes, so it wins whenever it exists.
+    //
+    // Preferring the name meant a transcoded `.mkv` was served as
+    // `video/x-matroska` with MP4 bytes inside — the browser picked a Matroska
+    // demuxer and refused to play, which is the worst outcome for a file the app
+    // itself just converted so it *would* play. The old rule only consulted the
+    // stored type for octet-stream, so it never fired for the case it was
+    // written for.
+    const stored = await this.metadata()
+    if (stored && typeof stored.mime === 'string' && stored.mime) {
+      this.mime = stored.mime
     }
     return this
   }

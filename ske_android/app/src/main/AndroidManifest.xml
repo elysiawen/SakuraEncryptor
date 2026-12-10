@@ -12,6 +12,9 @@
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Long encrypt / re-encode jobs run as a dataSync foreground service.
+         Android 14+ requires this alongside the type on the service itself. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Background music playback. Android 14+ requires the type to be declared
          both here and on the service itself. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -67,6 +70,14 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Keeps a long encrypt / re-encode alive once the app is backgrounded.
+             Not exported: nothing outside the app has any business starting it,
+             and a job it would announce is a job this process is already doing. -->
+        <service
+            android:name=".core.local.CryptoTaskService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

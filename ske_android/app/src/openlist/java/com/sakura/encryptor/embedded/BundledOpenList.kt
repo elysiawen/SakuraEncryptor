@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.sakura.encryptor.core.alist.AListApi
+import com.sakura.encryptor.core.embedded.EmbeddedRestore
 import com.sakura.encryptor.core.embedded.EmbeddedServer
 import com.sakura.encryptor.core.profile.ensureLocalProfile
 import com.sakura.encryptor.core.profile.findLocalProfile
@@ -373,17 +374,42 @@ class LocalOpenListManager(
     private val mutex = Mutex()
 
     /**
+     * Whether the last [connect] left the built-in profile in charge.
+     *
+     * The startup path needs this: when the built-in profile owns the
+     * selection it has already been signed in, and restoring the cloud profile
+     * on top of it would only drop that session.
+     */
+    @Volatile
+    private var ownsActiveProfile: Boolean = false
+
+    /**
      * Server address and admin token of the embedded endpoint.
      *
      * Admin-only screens (storage management) go through this instead of the
-     * session directly so they fail with something the user can act on when
-     * the switch is off or the app has not reconnected yet.
+     * session directly: the app's session is signed in to the embedded server
+     * only while the built-in profile is the selected one, so a token of its
+     * own is fetched when it is not.
      */
-    fun requireSession(): Pair<String, String> {
-        check(session.isLoggedIn && session.server == baseUrl) {
+    suspend fun requireSession(): Pair<String, String> {
+        check(server.isRunning) {
             t(R.string.embedded_built_server_running_enable_settings_first)
         }
-        return session.server to session.token
+        return baseUrl to adminToken()
+    }
+
+    /**
+     * Admin token of the embedded server.
+     *
+     * The app's session is reused when it already points at the embedded
+     * server; otherwise the admin account is signed in for this call alone, so
+     * a cloud session stays untouched.
+     */
+    private suspend fun adminToken(): String {
+        if (session.isLoggedIn && session.server == baseUrl) return session.token
+        val username = settings.localOpenListUsername.first()
+        val password = adminPassword()
+        return api.login(baseUrl, username, password)
     }
 
     /** Brings the server up and signs in, remembering where to return to. */
@@ -391,11 +417,20 @@ class LocalOpenListManager(
         runCatching { connect(isRestore = false) }
     }
 
-    /** Called on startup; a no-op unless the user left the switch on. */
-    suspend fun restore(): Result<Unit> = mutex.withLock {
+    /**
+     * Called on startup; a no-op unless the user left the switch on.
+     *
+     * The server comes up whatever profile is selected — the switch is about
+     * the server, not about the backend the app browses. Only the selection
+     * itself is left alone, so a stored cloud profile keeps it.
+     */
+    suspend fun restore(): Result<EmbeddedRestore> = mutex.withLock {
         runCatching {
-            if (!settings.localOpenListEnabled.first()) return@runCatching
+            if (!settings.localOpenListEnabled.first()) {
+                return@runCatching EmbeddedRestore(started = false, ownsProfile = false)
+            }
             connect(isRestore = true)
+            EmbeddedRestore(started = server.isRunning, ownsProfile = ownsActiveProfile)
         }
     }
 
@@ -509,6 +544,7 @@ class LocalOpenListManager(
     }
 
     private suspend fun connect(isRestore: Boolean) {
+        ownsActiveProfile = false
         check(server.isSupported) { t(R.string.embedded_package_include_built_server) }
         server.port = settings.localOpenListPort.first()
         cachedUsername = settings.localOpenListUsername.first()
@@ -538,15 +574,38 @@ class LocalOpenListManager(
             }
         }
 
-        profiles.activateStored(localId)
-        if (!session.isLoggedIn) {
-            // activateStored only auto-connects when the encryption password is
-            // stored too; the server account itself is always known.
-            profiles.connectActive().getOrThrow()
+        // The built-in profile only takes over the selection when the user
+        // asked for it. On a restart a cloud profile that is still stored keeps
+        // the selection: the server runs either way, but the app goes on
+        // browsing the account the user picked.
+        ownsActiveProfile = takesOverSelection(localId, isRestore)
+        if (ownsActiveProfile) {
+            profiles.activateStored(localId)
+            if (!session.isLoggedIn || session.server != baseUrl) {
+                // activateStored only auto-connects when the encryption password
+                // is stored too; the server account itself is always known.
+                profiles.connectActive().getOrThrow()
+            }
         }
         settings.setLocalOpenListEnabled(true)
 
         ensureStorage()
+    }
+
+    /**
+     * Whether the built-in profile should become the selected one.
+     *
+     * @see shouldTakeOverSelection for the rule itself.
+     */
+    private suspend fun takesOverSelection(localId: Long, isRestore: Boolean): Boolean {
+        val activeId = settings.activeProfileId.first()
+        val activeRowExists = activeId != null && profiles.find(activeId) != null
+        return shouldTakeOverSelection(
+            isRestore = isRestore,
+            activeId = activeId,
+            localId = localId,
+            activeRowExists = activeRowExists,
+        )
     }
 
     /**
@@ -555,17 +614,23 @@ class LocalOpenListManager(
      * A new OpenList has no storages at all, so `/` would list nothing. The
      * Local driver gets a directory inside the app sandbox, which the app
      * already treats as private and uninstalling removes.
+     *
+     * The mount is created with an admin token of its own, so it also happens
+     * when the app browses a cloud profile and the built-in one is not the
+     * selected account.
      */
     private suspend fun ensureStorage() {
-        if (!session.isLoggedIn || session.server != baseUrl) return
+        if (!server.isRunning) return
+        val token = runCatching { adminToken() }.getOrNull() ?: return
 
         val root = File(server.dataDir, STORAGE_DIR).also { it.mkdirs() }
-        if (api.storageMountPaths(baseUrl, session.token).any { it == "/" }) return
+        val mounted = runCatching { api.storageMountPaths(baseUrl, token) }.getOrDefault(emptyList())
+        if (mounted.any { it == "/" }) return
 
         runCatching {
             api.createLocalStorage(
                 server = baseUrl,
-                token = session.token,
+                token = token,
                 mountPath = "/",
                 rootPath = root.absolutePath,
             )
@@ -607,6 +672,33 @@ class LocalOpenListManager(
         private const val MIN_PORT = 1024
         private const val MAX_PORT = 65535
     }
+}
+
+/**
+ * Whether the built-in profile should become the selected one.
+ *
+ * Switching the server on is an explicit request, so it takes over then. On a
+ * restart it only takes over when it is the profile that is selected already,
+ * when nothing is selected at all, or when the selected row is gone — a stored
+ * cloud profile keeps the selection, because the switch is about the server
+ * and not about the backend the app browses.
+ *
+ * @param isRestore whether this is the startup restore rather than a switch.
+ * @param activeId the selected profile, null when nothing is selected.
+ * @param localId the profile row of the embedded server.
+ * @param activeRowExists whether the selected profile still has a row.
+ */
+internal fun shouldTakeOverSelection(
+    isRestore: Boolean,
+    activeId: Long?,
+    localId: Long,
+    activeRowExists: Boolean,
+): Boolean = when {
+    !isRestore -> true
+    activeId == null -> true
+    activeId == localId -> true
+    !activeRowExists -> true
+    else -> false
 }
 
 /**
@@ -695,11 +787,11 @@ class BundledOpenList(private val manager: LocalOpenListManager) : EmbeddedServe
     override suspend fun updateSettings(port: Int, username: String, password: String): Result<Unit> =
         manager.updateSettings(port, username, password)
 
-    override fun requireSession(): Pair<String, String> = manager.requireSession()
+    override suspend fun requireSession(): Pair<String, String> = manager.requireSession()
 
     override suspend fun enable(): Result<Unit> = manager.enable()
 
-    override suspend fun restore(): Result<Unit> = manager.restore()
+    override suspend fun restore(): Result<EmbeddedRestore> = manager.restore()
 
     override suspend fun disable() = manager.disable()
 

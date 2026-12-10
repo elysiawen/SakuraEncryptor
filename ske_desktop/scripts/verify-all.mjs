@@ -6,9 +6,14 @@
  *   node scripts/verify-all.mjs --filter stream
  *
  * Why this exists: the individual scripts are each worth keeping — they cover
- * different subsystems and fail with their own detail — but remembering 20 of
+ * different subsystems and fail with their own detail — but remembering 14 of
  * them is not, and a suite nobody runs is a suite that rots. This gives one
  * command and one exit code.
+ *
+ * The list has shrunk over time without losing coverage: suites that tested one
+ * feature from several heights were merged, because four files for one byte
+ * layout meant four places to update when the layout moved. See the comments
+ * on `container-format`, `cover` and `transcode` for what came from where.
  *
  * Electron scripts are opt-in because they open a window and take noticeably
  * longer; the fast set is the one worth running on every change.
@@ -35,36 +40,24 @@ const here = path.dirname(fileURLToPath(import.meta.url))
  * is worth running on every change.
  */
 const SUITES = [
-  { name: 'names', script: 'verify-names.mjs', runner: 'node' },
-  { name: 'writer', script: 'verify-writer.mjs', runner: 'node' },
-  { name: 'tags', script: 'verify-tags.mjs', runner: 'node' },
-  { name: 'totp', script: 'verify-totp.mjs', runner: 'node' },
-  { name: 'jobs', script: 'verify-jobs.mjs', runner: 'node' },
-  { name: 'resume', script: 'verify-resume.mjs', runner: 'node' },
-  { name: 'history', script: 'verify-history.mjs', runner: 'node' },
-  { name: 'upload', script: 'verify-upload.mjs', runner: 'node' },
-  { name: 'cover', script: 'verify-cover.mjs', runner: 'node' },
-  { name: 'cover-queue', script: 'verify-cover-queue.mjs', runner: 'node' },
-  { name: 'cover-folder', script: 'verify-cover-folder.mjs', runner: 'node' },
-  { name: 'streamability', script: 'verify-streamability.mjs', runner: 'node' },
-  { name: 'fragmented', script: 'verify-fragmented.mjs', runner: 'node' },
+  // One suite per subsystem, not one per symptom. The list used to have 27
+  // entries; several were views of the same machinery from different heights,
+  // and four files for one byte layout meant four places to update whenever the
+  // layout moved. Merging them kept every assertion and removed the need to
+  // remember which of the four to run after a given change.
+  //
+  // A suite is named after the thing it tests, so `--filter` finds it:
+  //   crypto    the container bytes, name cipher, tags, TOTP
+  //   encrypt   batch jobs, covers, and the streaming path
+  //   transcode the judge, the plan, the transcoder, the queue wiring
+  //   transfer  upload, resume, history
+  //   app       the Electron main process: shell, stage, music, downloads
+  { name: 'crypto', script: 'verify-crypto.mjs', runner: 'node' },
+  { name: 'encrypt', script: 'verify-encrypt.mjs', runner: 'node' },
   { name: 'transcode', script: 'verify-transcode.mjs', runner: 'node' },
-  { name: 'upload-transcode', script: 'verify-upload-transcode.mjs', runner: 'node' },
-  { name: 'encrypt-stream', script: 'verify-encrypt-stream.mjs', runner: 'node' },
-  // The dialog controls talk to the queue through a different path than the
-  // row buttons did; this is what caught the dead switches.
-  { name: 'dialog-wiring', script: 'verify-dialog-wiring.mjs', runner: 'node' },
-  // The metadata block is written by three different clients; a mismatch here
-  // misplaces the body offset and the file plays as noise.
-  { name: 'metadata', script: 'verify-metadata.mjs', runner: 'node' },
-  // A container whose name lost its extension still says what it holds; this
-  // pins the fallback that keeps such a file playable.
-  { name: 'kind-fallback', script: 'verify-kind-fallback.mjs', runner: 'node' },
+  { name: 'transfer', script: 'verify-transfer.mjs', runner: 'node' },
   { name: 'i18n', script: 'i18n-audit.mjs', runner: 'node' },
-  { name: 'shell', script: 'verify-shell.mjs', runner: 'electron' },
-  { name: 'stage', script: 'verify-stage.mjs', runner: 'electron' },
-  { name: 'music', script: 'verify-music.mjs', runner: 'electron' },
-  { name: 'downloads', script: 'verify-downloads.mjs', runner: 'electron' },
+  { name: 'app', script: 'verify-app.mjs', runner: 'electron' },
   { name: 'seek-judgement', script: 'verify-seek-judgement.cjs', runner: 'electron' },
   // Needs a container you already encrypted, so it cannot run unattended.
   { name: 'container', script: 'verify-container.mjs', runner: 'manual' },

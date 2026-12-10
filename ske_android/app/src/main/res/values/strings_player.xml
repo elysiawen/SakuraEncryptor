@@ -41,6 +41,8 @@
     <string name="player_streaming_decryption">%1$s · Streaming decryption</string>
     <string name="player_subtitle_size">Subtitle size</string>
     <string name="player_subtitles">Subtitles</string>
+    <string name="player_switch_to_landscape">Switch to landscape</string>
+    <string name="player_switch_to_portrait">Switch to portrait</string>
     <string name="player_tracks">tracks</string>
     <string name="player_turn_off_subtitles">Turn off subtitles</string>
     <string name="player_unrecognised_image_format_heicavif_may">Unrecognised image format (HEIC / AVIF may be unsupported)</string>

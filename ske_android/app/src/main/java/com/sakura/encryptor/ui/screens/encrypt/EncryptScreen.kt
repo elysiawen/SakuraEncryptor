@@ -3,14 +3,18 @@ package com.sakura.encryptor.ui.screens.encrypt
 import com.sakura.encryptor.R
 import com.sakura.encryptor.ui.i18n.t
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +64,7 @@ import androidx.lifecycle.viewModelScope
 import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.local.CryptoNotifications
 import com.sakura.encryptor.core.local.CryptoTaskRunner
+import com.sakura.encryptor.core.local.CryptoTaskService
 import com.sakura.encryptor.core.security.KeyStoreManager
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -140,14 +145,53 @@ class EncryptViewModel(
         val flagged: Boolean
             get() = verdict?.let { !it.streamable && it.probed && it.reason != Streamability.Reason.UNREADABLE } == true
 
-        /** Only a video can carry a cover; an image already has its own face. */
+        /**
+         * Whether this row may carry a custom cover.
+         *
+         * Any video, including one that was flagged and is being re-encoded: the
+         * transcode is how such a file gets fixed, and a cover is exactly as
+         * meaningful afterwards — it is what the library grid shows, and the
+         * grid does not care which container the frames came out of.
+         *
+         * The old condition excluded flagged files, which meant the videos that
+         * most needed a chosen cover — the ones being converted, where the
+         * sampled first frame is often the reason the user went looking for the
+         * control — were the only ones without it. Not scanning, because the
+         * verdict is not known yet and the row is still moving.
+         */
         val coverable: Boolean
-            get() = Streamability.isVideoFile(name) && flagged.not() && !scanning
+            get() = canCarryCover(name, scanning)
+
+        companion object {
+            /**
+             * The rule behind [coverable], as a function of the two things it
+             * actually depends on.
+             *
+             * Split out so it can be checked without a `Uri`: `android.net.Uri`
+             * cannot be loaded in a local unit test, so a `Staged` cannot be
+             * built there at all. This is the part worth testing — the decision —
+             * and it is the part that was wrong.
+             */
+            fun canCarryCover(name: String, scanning: Boolean): Boolean =
+                Streamability.isVideoFile(name) && !scanning
+        }
     }
 
     data class UiState(
         val outputUri: String? = null,
+        /**
+         * A run is in flight, whether or not its dialog is showing.
+         *
+         * Distinct from [dialogVisible] because the two answer different
+         * questions. "Can the user start another run?" is [busy] and stays true
+         * after the dialog is dismissed; "should the dialog be on screen?" is
+         * [dialogVisible]. Conflating them meant dismissing the dialog also
+         * re-enabled the start button, and the staged queue was still full — so
+         * a second tap ran the same files through the cipher again, writing a
+         * second set of containers over the first.
+         */
         val busy: Boolean = false,
+        val dialogVisible: Boolean = false,
         val progress: Progress? = null,
         val staged: List<Staged> = emptyList(),
         val scanning: Boolean = false,
@@ -158,6 +202,40 @@ class EncryptViewModel(
         val flaggedCount: Int get() = staged.count { it.flagged }
         val transcodeCount: Int get() = staged.count { it.flagged && it.transcode }
         val hasIssues: Boolean get() = flaggedCount > 0
+
+        /**
+         * Whether pressing start would begin a run.
+         *
+         * A named property rather than an expression inside the button, because
+         * this is the condition the double-encrypt bug lived in: it used to be
+         * `!busy`, and `busy` was being cleared by the "run in the background"
+         * button. Here it reads the same field the run itself sets, so the two
+         * cannot drift.
+         *
+         * Split into [runInFlight] and [queueReady] so each half can be checked
+         * on its own: the bug was entirely in the first half, and a test that
+         * has to build a queue to reach it would be testing two things at once.
+         */
+        val canStart: Boolean
+            get() = !runInFlight && queueReady
+
+        /** A run is live, whether or not its dialog is showing. */
+        val runInFlight: Boolean
+            get() = busy || scanning
+
+        /** There is something to run. */
+        val queueReady: Boolean
+            get() = staged.isNotEmpty()
+
+        /**
+         * Whether a run is live but its dialog is not on screen.
+         *
+         * Drives the banner that leads back to the progress dialog, and is the
+         * only visible sign of a backgrounded run on a device without
+         * notification permission.
+         */
+        val runningInBackground: Boolean
+            get() = busy && !dialogVisible
     }
 
     data class Progress(
@@ -165,6 +243,7 @@ class EncryptViewModel(
         val index: Int,
         val count: Int,
         val fraction: Float,
+        val transcoding: Boolean = false,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -206,8 +285,13 @@ class EncryptViewModel(
      * "you have not chosen a folder yet". Both are checked when the run starts,
      * which is the moment they matter.
      */
+    /** Add sources while a run is in flight would join a queue the run is not reading. */
     fun stage(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        if (_state.value.busy) {
+            emit(t(R.string.encrypt_wait_for_current_run))
+            return
+        }
 
         val added = uris.map { uri ->
             Staged(uri = uri, name = displayName(uri) ?: uri.lastPathSegment.orEmpty())
@@ -329,6 +413,18 @@ class EncryptViewModel(
     fun encrypt(uris: List<Uri>, covers: Map<Uri, File> = emptyMap()) {
         if (uris.isEmpty()) return
 
+        // Refuse a second run while one is in flight. The start button is
+        // disabled during a run, but the button is not the only way in — the
+        // unlock dialog's callback also lands here, and it can fire after the
+        // first run has already begun. A guard at the one place runs start is
+        // the only version of this that cannot be raced.
+        //
+        // Checked before anything else is read: a second run would snapshot the
+        // same staged list, write the same output names over the first run's
+        // containers, and — with a re-encode in the plan — spend the same
+        // minutes of encoding twice.
+        if (_state.value.busy) return
+
         val output = _state.value.outputUri
         if (output == null) {
             emit(t(R.string.encrypt_choose_output_folder_first))
@@ -340,11 +436,40 @@ class EncryptViewModel(
             return
         }
 
-        _state.update { it.copy(busy = true, progress = null) }
+        // The decisions travel with the run. A source is re-encoded only when
+        // the user switched it on *and* the probe produced a verdict to plan
+        // from: without one there is no way to know whether the streams can be
+        // copied, and copying an unknown codec is how a "transcoded" file ends
+        // up still unplayable.
+        val transcode = _state.value.staged
+            .mapNotNull { item ->
+                val verdict = item.verdict
+                if (item.transcode && verdict != null) item.uri to verdict else null
+            }
+            .toMap()
+
+        _state.update { it.copy(busy = true, dialogVisible = true, progress = null) }
+
+        // A long re-encode outlives the interface. Without the service the
+        // system may reclaim the process the moment the app is backgrounded,
+        // which is exactly when a "run in the background" tap puts it.
+        CryptoTaskService.start(
+            context = context,
+            title = t(R.string.encrypt_encrypting),
+            text = t(R.string.encrypt_preparing),
+        )
 
         viewModelScope.launch {
             runCatching {
-                runner.encrypt(uris, Uri.parse(output), password, covers) { progress ->
+                runner.encrypt(
+                    uris = uris,
+                    outputTree = Uri.parse(output),
+                    password = password,
+                    covers = covers,
+                    transcode = transcode,
+                    onWarning = { text -> emit(text) },
+                ) { progress ->
+                    val transcoding = progress.phase == CryptoTaskRunner.Phase.TRANSCODING
                     _state.update {
                         it.copy(
                             progress = Progress(
@@ -352,27 +477,44 @@ class EncryptViewModel(
                                 index = progress.index,
                                 count = progress.count,
                                 fraction = progress.fraction,
+                                transcoding = transcoding,
                             )
                         )
                     }
                     notifications.progress(
                         id = CryptoNotifications.ID_ENCRYPT,
-                        title = t(R.string.encrypt_encrypting),
+                        title = if (transcoding) {
+                            t(R.string.encrypt_transcoding)
+                        } else {
+                            t(R.string.encrypt_encrypting)
+                        },
                         text = "${progress.fileName} (${progress.index}/${progress.count})",
                         percent = (progress.fraction * 100).toInt(),
                     )
                 }
             }.onSuccess { created ->
+                CryptoTaskService.stop(context)
                 notifications.finished(
                     CryptoNotifications.ID_ENCRYPT,
                     t(R.string.encrypt_encryption_complete),
                     t(R.string.encrypt_file, created.size),
                 )
-                _state.update { it.copy(busy = false, progress = null, staged = emptyList()) }
+                // The queue is emptied on success only. A failure leaves it in
+                // place so the user can retry, but `busy` still drops — a failed
+                // run must not lock the screen until the app restarts.
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        dialogVisible = false,
+                        progress = null,
+                        staged = emptyList(),
+                    )
+                }
                 emit(t(R.string.encrypt_encryption_complete_file, created.size))
             }.onFailure { throwable ->
+                CryptoTaskService.stop(context)
                 notifications.cancel(CryptoNotifications.ID_ENCRYPT)
-                _state.update { it.copy(busy = false, progress = null) }
+                _state.update { it.copy(busy = false, dialogVisible = false, progress = null) }
                 emit(throwable.message ?: t(R.string.encrypt_encryption_failed))
             }
         }
@@ -390,7 +532,22 @@ class EncryptViewModel(
         encrypt(snapshot.map { it.uri }, covers)
     }
 
-    fun dismissProgress() = _state.update { it.copy(busy = false, progress = null) }
+    /**
+     * Hide the dialog without touching the run.
+     *
+     * This is the "run in the background" button, so it must not clear [busy]:
+     * the job is still going, the staged queue is still the queue that job is
+     * consuming, and starting a second run over it would encrypt every file
+     * twice. Only [dialogVisible] changes here — progress keeps arriving into
+     * [UiState.progress], and the notification (now backed by a foreground
+     * service) is where the user watches it from.
+     */
+    fun dismissProgress() = _state.update { it.copy(dialogVisible = false) }
+
+    /** Bring the dialog back for a run that was sent to the background. */
+    fun showProgress() = _state.update {
+        if (it.busy) it.copy(dialogVisible = true) else it
+    }
 
     private fun displayName(uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -466,6 +623,33 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
         // not here — being stopped for a password before you have chosen the
         // files is the wrong order.
         if (uris.isNotEmpty()) viewModel.stage(uris)
+    }
+
+    /**
+     * Ask for notification permission, once, when a job goes to the background.
+     *
+     * A denial is not an error: the job runs either way and the in-app banner
+     * still shows its progress. What a denial costs is the notification, so the
+     * user is told that much rather than being left to wonder why the shade is
+     * empty.
+     */
+    val notificationPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) Toast.makeText(
+            context,
+            t(R.string.encrypt_background_notification_denied),
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     LaunchedEffect(Unit) {
@@ -590,6 +774,37 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
 
             if (state.staged.isNotEmpty()) {
                 Spacer(Modifier.height(20.dp))
+
+                // A run that was sent to the background has no dialog and, on a
+                // device without notification permission, no notification
+                // either. This is the way back to it: the run is still going,
+                // the queue is still its own, and the only thing missing is the
+                // window onto it.
+                if (state.busy && !state.dialogVisible) {
+                    SakuraCard {
+                        SettingRow(
+                            title = if (state.progress?.transcoding == true) {
+                                t(R.string.encrypt_transcoding)
+                            } else {
+                                t(R.string.encrypt_encrypting)
+                            },
+                            subtitle = state.progress?.let {
+                                "${it.fileName}  (${it.index}/${it.count})  " +
+                                    "${(it.fraction * 100).toInt()}%"
+                            } ?: t(R.string.encrypt_preparing),
+                            onClick = viewModel::showProgress,
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 StagedQueue(
                     state = state,
                     onRemove = viewModel::removeStaged,
@@ -688,16 +903,27 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
     }
 
     val progress = state.progress
-    if (state.busy) {
+    if (state.dialogVisible) {
         TaskProgressDialog(
-            title = t(R.string.encrypt_encrypting),
+            title = if (progress?.transcoding == true) {
+                t(R.string.encrypt_transcoding)
+            } else {
+                t(R.string.encrypt_encrypting)
+            },
             detail = if (progress != null) {
                 "${progress.fileName}  (${progress.index}/${progress.count})"
             } else {
                 t(R.string.encrypt_preparing)
             },
             fraction = progress?.fraction ?: 0f,
-            onSendToBackground = viewModel::dismissProgress,
+            // Sending a job to the background is the one moment the notification
+            // is the only way to see it, so this is where the permission is
+            // asked for — not at launch, where a system dialog over an app the
+            // user has not touched yet reads as noise.
+            onSendToBackground = {
+                viewModel.dismissProgress()
+                requestNotificationPermission()
+            },
         )
     }
 }
@@ -922,7 +1148,10 @@ private fun StagedQueue(
             )
             Spacer(Modifier.width(8.dp))
         }
-        TextButton(onClick = onClear) {
+        // Disabled during a run: the run works from a snapshot, so clearing
+        // would not stop it — it would only empty the list the user is
+        // watching, leaving a progress bar with no queue behind it.
+        TextButton(onClick = onClear, enabled = !state.busy) {
             Text(t(R.string.encrypt_clear_queue), style = MaterialTheme.typography.labelMedium)
         }
     }
@@ -1056,7 +1285,7 @@ private fun StagedQueue(
             t(R.string.encrypt_start_encrypting_count, state.staged.size)
         },
         onClick = onStart,
-        enabled = !state.busy && !state.scanning && state.staged.isNotEmpty(),
+        enabled = state.canStart,
         icon = Icons.Rounded.Lock,
     )
 }
@@ -1077,6 +1306,10 @@ private fun streamReason(verdict: Streamability.Verdict): String = when (verdict
         t(R.string.encrypt_reason_audio, verdict.audioCodec)
     Streamability.Reason.NO_VIDEO ->
         t(R.string.encrypt_reason_no_video)
+    Streamability.Reason.FRAGMENTED ->
+        t(R.string.encrypt_reason_fragmented)
+    Streamability.Reason.KEYFRAMES ->
+        t(R.string.encrypt_reason_keyframes)
     Streamability.Reason.UNREADABLE ->
         t(R.string.encrypt_reason_unreadable)
     Streamability.Reason.OK ->

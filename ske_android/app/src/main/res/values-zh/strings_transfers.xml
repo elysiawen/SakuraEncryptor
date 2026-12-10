@@ -14,6 +14,8 @@
     <string name="transfers_downloading">下载中</string>
     <string name="transfers_downloads_progress">暂无进行中的下载</string>
     <string name="transfers_encrypting">加密中</string>
+    <string name="transfers_transcoding">转码中</string>
+    <string name="transfers_transcoding_device">正在本机转码…</string>
     <string name="transfers_encrypting_device">正在本机加密…</string>
     <string name="transfers_failed">失败</string>
     <string name="transfers_finished_tasks_yet">还没有结束的任务</string>

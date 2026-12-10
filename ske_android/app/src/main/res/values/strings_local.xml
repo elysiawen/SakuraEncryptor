@@ -30,6 +30,8 @@
     <string name="encrypt_output_folder">Output folder</string>
     <string name="encrypt_output_folder_chosen">No output folder chosen</string>
     <string name="encrypt_preparing">Preparing…</string>
+    <string name="encrypt_wait_for_current_run">A run is already in progress — wait for it to finish</string>
+    <string name="encrypt_background_notification_denied">Notifications are off, so progress will only show inside the app</string>
     <string name="encrypt_result">Result</string>
     <string name="encrypt_select_files_start_encrypting">Select files and start encrypting</string>
     <!-- Staging queue: picking only stages, nothing encrypts until start. -->
@@ -49,6 +51,10 @@
     <string name="encrypt_stream_issue_summary">%1$d file(s) will not play in the web player. Switch on the ones to re-encode first.</string>
     <string name="encrypt_transcode_all">Re-encode all</string>
     <string name="encrypt_transcode_none">As-is for all</string>
+    <string name="encrypt_transcoding">Re-encoding</string>
+    <string name="encrypt_transcode_failed">%1$s could not be re-encoded (%2$s) and was encrypted as it is</string>
+    <string name="encrypt_reason_fragmented">Fragmented MP4: the web player cannot seek it</string>
+    <string name="encrypt_reason_keyframes">Keyframes are too far apart, so seeking is slow</string>
     <string name="encrypt_reason_container">%1$s will not play in the web player</string>
     <string name="encrypt_reason_video">Video codec %1$s is not supported</string>
     <string name="encrypt_reason_audio">Audio codec %1$s is not supported</string>

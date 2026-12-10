@@ -435,7 +435,7 @@ at = 99 + THUMB_LEN
 | 新（无元数据） | ✅ 正常打开 | 与旧容器逐字节同构 |
 | 新（有元数据） | ✅ 正常打开 | 正文起点顺延 `21 + META_LEN` |
 
-**有没有元数据块都能打开文件**，这一点由各端的 `test_name_meta.py` / `verify-metadata.mjs` / `NameMetaTest.kt` 覆盖。
+**有没有元数据块都能打开文件**，这一点由各端的 `test_name_meta.py` / `verify-crypto.mjs` / `NameMetaTest.kt` 覆盖。
 
 ### 8A.10 用户可见的读取入口
 
@@ -613,7 +613,7 @@ token    = BASE64URL_NO_PADDING( GCM_ENCRYPT(name_key, name_iv, UTF-8(分量), a
 | Android 写 → CLI 读 | Kotlin `SkeFileCipher.encryptFile` 生成容器（含缩略图），交给 `crypto.decrypt_file` / `decrypt_thumbnail` | 明文与预览均一致 |
 | Web 写 → CLI 读 | Node 直接 import 真实 `useCrypto.js::encryptFileContent`，生成 0 B / 1.5 MB 容器，再交给 `crypto.decrypt_file` 解密 | 字节一致，版本均为 `001` |
 | CLI 写 → Web 读 | Node 通过 stub（`self` / `fetch`）加载真实 `sw-decrypt.js`，调用 `createSession` / `handleFullRequest` / `handleRangeRequest` | 全量与 range 明文一致；错误密码被 `KEY_CHECK` 提前拒绝 |
-| CLI 写 → 桌面端读 | `ske_desktop/scripts/verify-metadata.mjs`：Python 生成容器，Node 用真实 `ske-format.js` 读元数据并算正文起点 | 两端 `bodyOffset` 一致（实测 173），中文名正确 |
+| CLI 写 → 桌面端读 | `ske_desktop/scripts/verify-crypto.mjs`：Python 生成容器，Node 用真实 `ske-format.js` 读元数据并算正文起点 | 两端 `bodyOffset` 一致（实测 173），中文名正确 |
 
 尚未覆盖的部分：
 

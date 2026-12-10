@@ -30,6 +30,8 @@
     <string name="encrypt_output_folder">输出目录</string>
     <string name="encrypt_output_folder_chosen">尚未选择输出目录</string>
     <string name="encrypt_preparing">准备中…</string>
+    <string name="encrypt_wait_for_current_run">已有任务正在进行，等它结束</string>
+    <string name="encrypt_background_notification_denied">通知权限未开启，进度只在应用内显示</string>
     <string name="encrypt_result">结果</string>
     <string name="encrypt_select_files_start_encrypting">选择文件并开始加密</string>
     <string name="encrypt_choose_files">选择文件</string>
@@ -48,6 +50,10 @@
     <string name="encrypt_stream_issue_summary">%1$d 个文件无法在线播放。把需要转码的打开开关。</string>
     <string name="encrypt_transcode_all">全部转码</string>
     <string name="encrypt_transcode_none">全部照常</string>
+    <string name="encrypt_transcoding">转码中</string>
+    <string name="encrypt_transcode_failed">%1$s 转码失败（%2$s），已按原样加密</string>
+    <string name="encrypt_reason_fragmented">分片 MP4：网页播放器无法拖动进度</string>
+    <string name="encrypt_reason_keyframes">关键帧间隔太大，拖动进度会很慢</string>
     <string name="encrypt_reason_container">%1$s 无法在线播放</string>
     <string name="encrypt_reason_video">视频编码 %1$s 不受支持</string>
     <string name="encrypt_reason_audio">音频编码 %1$s 不受支持</string>

@@ -3,6 +3,7 @@ package com.sakura.encryptor.ui.screens.browse
 import com.sakura.encryptor.R
 import com.sakura.encryptor.ui.i18n.t
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -15,6 +16,7 @@ import com.sakura.encryptor.core.crypto.SkeFormat
 import com.sakura.encryptor.core.download.DownloadManager
 import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.media.PreviewLoader
+import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.player.CipherBlockSourceFactory
 import com.sakura.encryptor.core.player.MediaKind
 import com.sakura.encryptor.core.player.MetadataReader
@@ -47,6 +49,7 @@ class BrowseViewModel(
     private val profileRepository: ProfileRepository,
     private val cipherBlockSourceFactory: CipherBlockSourceFactory,
     private val previews: PreviewLoader,
+    private val context: Context,
 ) : ViewModel() {
 
     data class UiState(
@@ -459,8 +462,17 @@ class BrowseViewModel(
      * converted into vault format (`.ske`); otherwise the file goes up as-is.
      * [names] holds the user-edited name for each uri; blanks fall back to the
      * picked document's own name.
+     *
+     * @param transcode the sources to re-encode first, with the verdict the probe
+     *   produced. Only meaningful together with [encrypt]: a clear upload sends
+     *   the file untouched, and re-encoding it would break that promise.
      */
-    fun upload(uris: List<Uri>, encrypt: Boolean, names: List<String> = emptyList()) {
+    fun upload(
+        uris: List<Uri>,
+        encrypt: Boolean,
+        names: List<String> = emptyList(),
+        transcode: Map<Uri, Streamability.Verdict> = emptyMap(),
+    ) {
         if (uris.isEmpty()) return
 
         // The form API cannot address a drive root, and a sub-account's
@@ -477,6 +489,7 @@ class BrowseViewModel(
                 names = names,
                 encrypt = encrypt,
                 plainPath = _state.value.path,
+                transcode = transcode,
             )
         }.getOrElse { throwable ->
             send(Event.Message(throwable.message ?: t(R.string.browse_could_join_upload_queue)))
@@ -484,6 +497,30 @@ class BrowseViewModel(
         }
 
         send(Event.Message(t(R.string.browse_added_file_upload_queue, created.size)))
+    }
+
+    /**
+     * Judge a picked set of uploads for streamability.
+     *
+     * Only videos are probed: the check opens every file with a demuxer, and
+     * running it over a folder of documents would cost time to answer a question
+     * that does not apply to them. Unreadable files are reported as fine, so a
+     * probe failure never blocks an upload.
+     */
+    fun inspectForUpload(uris: List<Uri>): Map<Uri, Streamability.Verdict> {
+        val verdicts = LinkedHashMap<Uri, Streamability.Verdict>()
+        for (uri in uris) {
+            val name = runner.displayNameOf(uri) ?: continue
+            if (!Streamability.isVideoFile(name)) continue
+            val verdict = Streamability.inspect(context, uri, name)
+            // Only the ones that actually need fixing: the dialog offers to
+            // re-encode what will not stream, and listing healthy files would
+            // bury that.
+            if (!verdict.streamable && verdict.probed && verdict.reason != Streamability.Reason.UNREADABLE) {
+                verdicts[uri] = verdict
+            }
+        }
+        return verdicts
     }
 
     fun delete(entries: List<DecryptedEntry>) {

@@ -14,6 +14,8 @@
     <string name="transfers_downloading">Downloading</string>
     <string name="transfers_downloads_progress">No downloads in progress</string>
     <string name="transfers_encrypting">Encrypting</string>
+    <string name="transfers_transcoding">Re-encoding</string>
+    <string name="transfers_transcoding_device">Re-encoding on this device…</string>
     <string name="transfers_encrypting_device">Encrypting on this device…</string>
     <string name="transfers_failed">Failed</string>
     <string name="transfers_finished_tasks_yet">No finished tasks yet</string>

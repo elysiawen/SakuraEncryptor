@@ -10,7 +10,9 @@ import androidx.documentfile.provider.DocumentFile
 import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.crypto.SkeFileCipher
 import com.sakura.encryptor.core.crypto.SkeFormat
+import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.media.ThumbnailGenerator
+import com.sakura.encryptor.core.media.VideoTranscoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,15 +27,118 @@ import java.io.IOException
  */
 class CryptoTaskRunner(private val context: Context) {
 
+    /** Which half of a job a progress report belongs to. */
+    enum class Phase {
+        /** Re-encoding the source so the web player can stream it. */
+        TRANSCODING,
+
+        /** Writing the container. */
+        ENCRYPTING,
+    }
+
     data class Progress(
         val fileName: String,
         val index: Int,
         val count: Int,
         val bytesDone: Long,
         val bytesTotal: Long,
+        val phase: Phase = Phase.ENCRYPTING,
+        /**
+         * Progress of a phase that has no byte count of its own. Set while
+         * transcoding, where the encoder reports a fraction rather than bytes.
+         */
+        val ratio: Float? = null,
     ) {
         val fraction: Float
-            get() = if (bytesTotal <= 0) 0f else (bytesDone.toFloat() / bytesTotal).coerceIn(0f, 1f)
+            get() = ratio?.coerceIn(0f, 1f)
+                ?: if (bytesTotal <= 0) 0f else (bytesDone.toFloat() / bytesTotal).coerceIn(0f, 1f)
+    }
+
+    private val transcoder by lazy { VideoTranscoder(context) }
+
+    /**
+     * Build one container from one already-copied source.
+     *
+     * Split out so the transcode decision, the metadata and the cleanup can be
+     * exercised without SAF: a test can hand it a plain file and read the
+     * container back. Everything the caller supplies — the display name, the
+     * cover, the verdict — is the same thing the real run supplies, which is
+     * what makes the test worth having.
+     *
+     * @return the encrypted temporary. The caller owns it and must delete it.
+     */
+    internal suspend fun encryptOne(
+        source: File,
+        displayName: String,
+        password: String,
+        dst: File,
+        verdict: Streamability.Verdict? = null,
+        cover: File? = null,
+        sourceMime: String? = null,
+        onPhase: (Phase, Float) -> Unit = { _, _ -> },
+        onProgress: ((Long, Long) -> Unit)? = null,
+        onWarning: (String) -> Unit = {},
+    ): File {
+        var tempTranscoded: File? = null
+        try {
+            if (verdict != null) {
+                onPhase(Phase.TRANSCODING, 0f)
+                tempTranscoded = runCatching {
+                    transcoder.transcode(source, verdict) { ratio ->
+                        onPhase(Phase.TRANSCODING, ratio)
+                    }
+                }.getOrElse { failure ->
+                    onWarning(
+                        t(
+                            R.string.encrypt_transcode_failed,
+                            displayName,
+                            failure.message ?: failure.javaClass.simpleName,
+                        ),
+                    )
+                    null
+                }
+            }
+            val payload = tempTranscoded ?: source
+            val payloadMime = if (tempTranscoded != null) transcoder.outputMime else sourceMime
+
+            onPhase(Phase.ENCRYPTING, 0f)
+
+            // A chosen cover wins over the sampled frame. Falling back on
+            // failure matters: a cover the decoder refuses must not cost the
+            // user their encryption. The frame is sampled from the bytes that
+            // are actually encrypted, so a re-encode gets a preview of what the
+            // file now looks like.
+            val preview = cover
+                ?.let { picture -> runCatching { ThumbnailGenerator.fromCover(picture) }.getOrNull() }
+                ?: runCatching { ThumbnailGenerator.generate(payload, payloadMime) }.getOrNull()
+            SkeFileCipher.encryptFile(
+                payload,
+                dst,
+                password,
+                preview,
+                // Three fields, because each is something a damaged file name
+                // destroys: the name, the media type (readers otherwise infer it
+                // from the name, so a rename makes it unknowable), and the
+                // plaintext size.
+                //
+                // The name stays the user's, not the temporary re-encode's:
+                // storing `ske_transcode_8123.mp4` would make every transcoded
+                // container look like a crash dump. The MIME follows the bytes
+                // actually written, so the original extension can stay while the
+                // container remains playable.
+                meta = mapOf(
+                    "name" to displayName,
+                    "mime" to (payloadMime ?: OCTET_STREAM),
+                    "size" to payload.length().toString(),
+                ),
+            ) { done, total ->
+                onProgress?.invoke(done, total)
+            }
+            return dst
+        } finally {
+            // The re-encode is ours to clean up, on every path out.
+            tempTranscoded?.delete()
+        }
     }
 
     /**
@@ -43,12 +148,21 @@ class CryptoTaskRunner(private val context: Context) {
      *   the caller — SAF gives no stable path, so the copy has to happen while
      *   the picker's permission is still live. A source with no entry gets the
      *   automatic frame.
+     * @param transcode the sources the user asked to re-encode, with the verdict
+     *   that justified it. The plan comes from that verdict, so a file that only
+     *   needs re-muxing is not re-encoded for an hour.
+     * @param onWarning told about a source that could not be re-encoded and was
+     *   encrypted as-is. Never fatal: losing the encryption over a re-encode the
+     *   device cannot do would be the worse outcome, and it is exactly what the
+     *   desktop client does without ffmpeg.
      */
     suspend fun encrypt(
         uris: List<Uri>,
         outputTree: Uri,
         password: String,
         covers: Map<Uri, File> = emptyMap(),
+        transcode: Map<Uri, Streamability.Verdict> = emptyMap(),
+        onWarning: (String) -> Unit = {},
         onProgress: (Progress) -> Unit,
     ): List<Uri> = withContext(Dispatchers.IO) {
         val nameKey = SkeCrypto.deriveNameKey(password)
@@ -62,33 +176,30 @@ class CryptoTaskRunner(private val context: Context) {
             val tempEncrypted = createTemp("ske")
             try {
                 copyUriToFile(uri, tempPlain)
-                // Every container carries a preview envelope. Generation lives here rather than in
-                // SkeFileCipher so the crypto layer stays free of Android
-                // framework types (and unit-testable on the JVM).
-                //
-                // A chosen cover wins over the sampled frame. Falling back on
-                // failure matters: a cover the decoder refuses must not cost the
-                // user their encryption.
-                val preview = covers[uri]
-                    ?.let { cover -> runCatching { ThumbnailGenerator.fromCover(cover) }.getOrNull() }
-                    ?: runCatching { ThumbnailGenerator.generate(tempPlain, queryMimeType(uri)) }.getOrNull()
-                SkeFileCipher.encryptFile(
-                    tempPlain,
-                    tempEncrypted,
-                    password,
-                    preview,
-                    // Three fields, because each is something a damaged file name
-                    // destroys: the name, the media type (readers otherwise infer
-                    // it from the name, so a rename makes it unknowable), and the
-                    // plaintext size.
-                    meta = mapOf(
-                        "name" to displayName,
-                        "mime" to (queryMimeType(uri) ?: OCTET_STREAM),
-                        "size" to tempPlain.length().toString(),
-                    ),
-                ) { done, total ->
-                    onProgress(Progress(displayName, index + 1, uris.size, done, total))
-                }
+                // Re-encode before encrypting when the user asked for it. The
+                // source copy is left exactly as it came off the picker; the
+                // container is built from the re-encode instead.
+                encryptOne(
+                    source = tempPlain,
+                    displayName = displayName,
+                    password = password,
+                    dst = tempEncrypted,
+                    verdict = transcode[uri],
+                    cover = covers[uri],
+                    sourceMime = queryMimeType(uri),
+                    onPhase = { phase, ratio ->
+                        onProgress(
+                            Progress(
+                                displayName, index + 1, uris.size, 0, 0,
+                                phase = phase, ratio = ratio,
+                            ),
+                        )
+                    },
+                    onProgress = { done, total ->
+                        onProgress(Progress(displayName, index + 1, uris.size, done, total))
+                    },
+                    onWarning = onWarning,
+                )
                 val outputName = SkeCrypto.encryptName(displayName, nameKey) + SkeFormat.SKE_EXT
                 created += writeToTree(outputTree, outputName, OCTET_STREAM, tempEncrypted)
             } finally {
@@ -167,37 +278,42 @@ class CryptoTaskRunner(private val context: Context) {
         return withoutExtension
     }
 
-    /** Encrypt a single local file into the app cache; used before uploading. */
-    suspend fun encryptToCache(uri: Uri, password: String, onProgress: ((Long, Long) -> Unit)? = null): File =
-        withContext(Dispatchers.IO) {
-            val tempPlain = createTempFor(queryDisplayName(uri))
-            val tempEncrypted = createTemp("ske")
+    /**
+     * Encrypt a single local file into the app cache; used before uploading.
+     *
+     * @param transcode when set, the source is re-encoded first and the container
+     *   is built from the re-encoded bytes. A failure here is not fatal: the
+     *   original is encrypted instead, which is what the desktop client does when
+     *   ffmpeg is missing.
+     * @param onTranscode progress of the re-encode, 0..1. Null when no re-encode
+     *   was asked for.
+     */
+    suspend fun encryptToCache(
+        uri: Uri,
+        password: String,
+        transcode: Streamability.Verdict? = null,
+        onTranscode: ((Float) -> Unit)? = null,
+        onProgress: ((Long, Long) -> Unit)? = null,
+    ): File = withContext(Dispatchers.IO) {
+        val tempPlain = createTempFor(queryDisplayName(uri))
+        val tempEncrypted = createTemp("ske")
+        try {
             copyUriToFile(uri, tempPlain)
-            // Previews must survive uploads too: this is the path that puts a
-            // file into the vault, and a container with an empty envelope
-            // shows as a generic tile in every other client.
-            val preview = runCatching {
-                ThumbnailGenerator.generate(tempPlain, queryMimeType(uri))
-            }.getOrNull()
-            SkeFileCipher.encryptFile(
-                tempPlain,
-                tempEncrypted,
-                password,
-                preview,
-                // This path puts the file into the vault, so it is exactly where
-                // the stored name matters most — and the type and size go with
-                // it for the same reason.
-                meta = mapOf(
-                    "name" to (queryDisplayName(uri) ?: tempPlain.name),
-                    "mime" to (queryMimeType(uri) ?: OCTET_STREAM),
-                    "size" to tempPlain.length().toString(),
-                ),
-            ) { done, total ->
-                onProgress?.invoke(done, total)
-            }
-            tempPlain.delete()
+            encryptOne(
+                source = tempPlain,
+                displayName = queryDisplayName(uri) ?: tempPlain.name,
+                password = password,
+                dst = tempEncrypted,
+                verdict = transcode,
+                sourceMime = queryMimeType(uri),
+                onPhase = { _, ratio -> onTranscode?.invoke(ratio) },
+                onProgress = onProgress,
+            )
             tempEncrypted
+        } finally {
+            tempPlain.delete()
         }
+    }
 
     /** Copy a picked document into the app cache; used by uploads that stay in the clear. */
     suspend fun copyToCache(uri: Uri): File = withContext(Dispatchers.IO) {

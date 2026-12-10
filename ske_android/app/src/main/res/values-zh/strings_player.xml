@@ -41,6 +41,8 @@
     <string name="player_streaming_decryption">%1$s · 流式解密播放</string>
     <string name="player_subtitle_size">字幕大小</string>
     <string name="player_subtitles">字幕</string>
+    <string name="player_switch_to_landscape">切换到横屏</string>
+    <string name="player_switch_to_portrait">切换到竖屏</string>
     <string name="player_tracks">首</string>
     <string name="player_turn_off_subtitles">关闭字幕</string>
     <string name="player_unrecognised_image_format_heicavif_may">无法识别图片格式（HEIC / AVIF 等可能不被系统支持）</string>

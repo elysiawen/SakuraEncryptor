@@ -7,6 +7,7 @@ import android.net.Uri
 import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.crypto.SkeFormat
 import com.sakura.encryptor.core.local.CryptoTaskRunner
+import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.remote.RemoteRepository
 import com.sakura.encryptor.core.remote.UploadStage
 import com.sakura.encryptor.core.session.VaultSession
@@ -42,6 +43,15 @@ enum class UploadStatus {
 }
 
 enum class UploadPhase {
+    /**
+     * Re-encoding the source so the web player can stream it.
+     *
+     * Ahead of [ENCRYPTING] because that is the order the work happens in: the
+     * container has to be built from the re-encoded bytes, not from the
+     * original.
+     */
+    TRANSCODING,
+
     ENCRYPTING,
     UPLOADING,
 
@@ -86,6 +96,14 @@ data class UploadTask(
     val finishedAt: Long = 0,
     /** Server-side task id, once AList has queued the storage write. */
     val taskId: String = "",
+    /**
+     * Re-encode the source before encrypting it.
+     *
+     * The verdict rather than a bare flag, because the plan reads the codecs and
+     * the keyframe interval out of it: a file that only needs re-muxing must not
+     * be re-encoded for an hour.
+     */
+    val transcode: Streamability.Verdict? = null,
     internal val uri: Uri? = null,
     internal val parentPath: String = "",
     /** Name on the server: the encrypted token, not the display name. */
@@ -131,12 +149,17 @@ class UploadManager(
      *
      * [names] are the user-edited remote names; blank entries fall back to the
      * picked document's own name.
+     *
+     * @param transcode the sources to re-encode before encrypting, with the
+     *   verdict that justified it. Keyed by uri so a mixed selection — some
+     *   files fixed, some left alone — is expressible.
      */
     fun enqueue(
         uris: List<Uri>,
         names: List<String> = emptyList(),
         encrypt: Boolean,
         plainPath: String,
+        transcode: Map<Uri, Streamability.Verdict> = emptyMap(),
     ): List<UploadTask> {
         if (uris.isEmpty()) return emptyList()
         if (encrypt && !vault.isUnlocked) {
@@ -158,6 +181,10 @@ class UploadManager(
                 createdAt = now + index,
                 uri = uri,
                 parentPath = plainPath,
+                // A re-encode only makes sense on the path that encrypts: the
+                // clear-upload path sends the file untouched, which is the whole
+                // promise of that switch.
+                transcode = transcode[uri].takeIf { encrypt },
             )
         }
 
@@ -572,7 +599,33 @@ class UploadManager(
             var sourceTotal = task.totalBytes
 
             val built = if (task.encrypt) {
-                runner.encryptToCache(uri, password!!) { done, total ->
+                val verdict = task.transcode
+                if (verdict != null) {
+                    // Re-encoding has no byte count of its own — the encoder
+                    // reports a fraction — so it gets its own phase rather than
+                    // pretending to be part of the encryption's 0..100.
+                    report(
+                        UploadPhase.TRANSCODING,
+                        sent = 0,
+                        stored = null,
+                        total = sourceTotal,
+                        ratio = 0f,
+                    )
+                }
+                runner.encryptToCache(
+                    uri = uri,
+                    password = password!!,
+                    transcode = verdict,
+                    onTranscode = { ratio ->
+                        report(
+                            UploadPhase.TRANSCODING,
+                            sent = 0,
+                            stored = null,
+                            total = sourceTotal,
+                            ratio = ratio,
+                        )
+                    },
+                ) { done, total ->
                     if (total > 0) sourceTotal = total
                     val fraction = if (total > 0) {
                         (done.toFloat() / total).coerceIn(0f, 1f)

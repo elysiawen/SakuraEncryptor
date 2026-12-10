@@ -6,6 +6,8 @@ import com.sakura.encryptor.ui.i18n.t
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -39,6 +41,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.AlertDialog
@@ -70,6 +74,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,6 +176,28 @@ fun VideoPlayerScreen(
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
 
+    // ---- orientation --------------------------------------------------------
+    // A film is meant to be watched in landscape, so the player offers a button
+    // for it. The activity handles the orientation change itself, so the
+    // playback survives the rotation.
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // What the app looked like before the player forced an orientation. It is
+    // restored when the player closes, so the rest of the app is not left
+    // sideways.
+    val orientationBefore = remember(activity) {
+        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    fun toggleOrientation() {
+        val act = activity ?: return
+        act.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
     var isDragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableLongStateOf(0L) }
 
@@ -270,6 +297,9 @@ fun VideoPlayerScreen(
         onDispose {
             activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+            // The orientation belongs to the player, not to the app.
+            activity?.requestedOrientation = orientationBefore
+
             val position = exoPlayer.currentPosition
             val duration = exoPlayer.duration
             if (position > 0) {
@@ -338,23 +368,36 @@ fun VideoPlayerScreen(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // A type inferred from the name is only as good as the name. A container
-    // whose name lost its extension would otherwise be handed to ExoPlayer as
-    // octet-stream, which it cannot pick an extractor for. The container stores
-    // its own type, so fall back to that — computed once, because the subtitle
-    // path rebuilds the item and must not re-probe.
+    // A type inferred from the name is only as good as the name, and for a
+    // transcoded file the name is *deliberately* wrong: the container keeps the
+    // user's original name (`recording.mkv`) while its bytes are MP4, because
+    // renaming the user's file would be worse than a mismatched suffix. The
+    // stored type is the one that describes the actual bytes, so it wins
+    // whenever the container has one.
+    //
+    // Preferring the name here meant a transcoded `.mkv` was handed to
+    // ExoPlayer as `video/x-matroska` — it picked a Matroska extractor for an
+    // MP4 and refused to play, which is the worst possible outcome for a file
+    // the app itself just converted so it *would* play. The old rule only
+    // consulted the stored type when the name had no extension at all, so it
+    // never fired for the case it was written for.
+    //
+    // The read is a handful of range requests on the container header, done once
+    // per item, and it is skipped entirely when there is no password (a locked
+    // container cannot be asked).
     var resolvedMime by remember { mutableStateOf("") }
     LaunchedEffect(currentUri, password) {
         val named = MediaTypes.mimeOf(currentName)
-        resolvedMime = if (named == "application/octet-stream" && password.isNotEmpty()) {
+        val stored = if (password.isEmpty()) {
+            null
+        } else {
             runCatching {
                 val factory = container.skeDataSourceFactory.blockSourceFactory()
                 MetadataReader.read(factory, Uri.parse(currentUri), password, currentName)
                     .stored?.get("mime")
-            }.getOrNull() ?: named
-        } else {
-            named
+            }.getOrNull()
         }
+        resolvedMime = stored?.takeIf { it.isNotBlank() } ?: named
     }
 
     LaunchedEffect(currentUri, retryToken) {
@@ -756,6 +799,24 @@ fun VideoPlayerScreen(
                                 },
                             )
                         }
+                    }
+
+                    // Landscape is where a film belongs; the button brings the
+                    // screen back afterwards.
+                    IconButton(onClick = { toggleOrientation() }) {
+                        Icon(
+                            imageVector = if (isLandscape) {
+                                Icons.Rounded.StayCurrentPortrait
+                            } else {
+                                Icons.Rounded.ScreenRotation
+                            },
+                            contentDescription = if (isLandscape) {
+                                t(R.string.player_switch_to_portrait)
+                            } else {
+                                t(R.string.player_switch_to_landscape)
+                            },
+                            tint = Color.White,
+                        )
                     }
                 }
 

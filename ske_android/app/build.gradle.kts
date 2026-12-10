@@ -38,6 +38,8 @@ android {
         versionCode = 3
         versionName = "1.0.2"
 
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -137,6 +139,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.muxer)
     implementation(libs.androidx.media3.session)
 
     implementation(libs.okhttp)
@@ -159,6 +163,13 @@ dependencies {
     add("openlistImplementation", files("libs/openlistlib.aar"))
 
     testImplementation(libs.junit)
+
+    // The transcode path cannot be unit-tested: it needs real decoders,
+    // encoders and an MP4 muxer, none of which exist on the JVM. These run it on
+    // a device instead.
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
 
 // A missing AAR would otherwise yield an "openlist" APK without the server, so

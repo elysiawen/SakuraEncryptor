@@ -1,6 +1,7 @@
 package com.sakura.encryptor
 
 import android.content.Context
+import android.util.Log
 import com.sakura.encryptor.core.alist.AListApi
 import com.sakura.encryptor.core.openlist.OpenListApi
 import com.sakura.encryptor.core.remote.RemoteRepository
@@ -315,15 +316,26 @@ class AppContainer(private val appContext: Context) {
             localVault.markRestoreFinished()
         }
 
-        // Re-activate the last cloud profile (unlocks + reconnects when stored).
+        // The embedded server comes up first: it only talks to loopback, while
+        // a cloud login can take a long time on a slow network and must not
+        // keep the built-in server from starting.
         scope.launch {
-            runCatching {
-                settings.activeProfileId.first()?.let { profileRepository.activateStored(it) }
+            val embedded = embeddedServer.restore()
+            embedded.onFailure { Log.w(TAG, "The built-in server did not start: ${it.message}") }
+            val outcome = embedded.getOrNull()
+            if (outcome != null && !outcome.started) {
+                Log.w(TAG, "The built-in server is not answering after the restore")
+            }
+            // The cloud profile is restored afterwards. When the built-in server
+            // owns the selection it has already been activated and signed in,
+            // so restoring the profile on top of it would only drop that
+            // session.
+            if (outcome?.ownsProfile != true) {
+                runCatching {
+                    settings.activeProfileId.first()?.let { profileRepository.activateStored(it) }
+                }
             }
             vault.markRestoreFinished()
-            // Sequenced after the profile restore so the embedded server's
-            // login wins over a stored profile that now points nowhere.
-            embeddedServer.restore()
         }
 
         // A task id only means something on the server that issued it, so the
@@ -359,5 +371,9 @@ class AppContainer(private val appContext: Context) {
         }
         vault.addOnLockListener(invalidate)
         localVault.addOnLockListener(invalidate)
+    }
+
+    private companion object {
+        const val TAG = "AppContainer"
     }
 }

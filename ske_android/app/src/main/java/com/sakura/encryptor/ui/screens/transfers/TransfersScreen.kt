@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -454,6 +455,9 @@ private fun UploadCard(
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer,
             when (task.phase) {
+                UploadPhase.TRANSCODING ->
+                    "${t(R.string.transfers_transcoding)} ${formatPercent(encryptFraction)}"
+
                 UploadPhase.ENCRYPTING ->
                     "${t(R.string.transfers_encrypting)} ${formatPercent(encryptFraction)}"
 
@@ -499,6 +503,9 @@ private fun UploadCard(
                     task.status == UploadStatus.CANCELLED -> Icons.Rounded.Close
                     task.status == UploadStatus.QUEUED -> Icons.Rounded.Schedule
                     task.phase == UploadPhase.ENCRYPTING -> Icons.Rounded.Lock
+                    // The re-encode is the local half of the job too, so it
+                    // shares the icon rather than looking like a transfer.
+                    task.phase == UploadPhase.TRANSCODING -> Icons.Rounded.Movie
                     else -> Icons.Rounded.CloudUpload
                 },
                 container = tone.container,
@@ -531,7 +538,9 @@ private fun UploadCard(
 
         if (active && uploadTotal > 0) {
             Spacer(Modifier.height(10.dp))
-            if (task.phase == UploadPhase.ENCRYPTING) {
+            // Both local phases drive the same bar: the encoder and the cipher
+            // each report their own 0..1, and neither has sent a byte yet.
+            if (task.phase == UploadPhase.ENCRYPTING || task.phase == UploadPhase.TRANSCODING) {
                 TransferProgress(
                     sentFraction = encryptFraction,
                     storedFraction = null,
@@ -822,6 +831,7 @@ private fun uploadDetail(task: UploadTask): String {
     return when (task.status) {
         UploadStatus.QUEUED -> t(R.string.transfers_waiting_start)
         UploadStatus.RUNNING -> when (task.phase) {
+            UploadPhase.TRANSCODING -> t(R.string.transfers_transcoding_device)
             UploadPhase.ENCRYPTING -> t(R.string.transfers_encrypting_device)
             UploadPhase.UPLOADING ->
                 "${formatBytes(task.sentBytes)} / ${formatBytes(total)}"

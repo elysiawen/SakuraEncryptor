@@ -14,10 +14,11 @@
  *   3. **cloud**  — a mock AList: encrypted names, pagination, preview
  *                   extraction, and Range on raw links
  *
- * Why it needs a real container: the fixture suites (`verify-upload`,
- * `verify-upload-transcode`) prove the writer and reader agree with each other,
- * which they can both get wrong in the same way. This checks a container against
- * the plaintext it was made from, which is the only way to catch that.
+ * Why it needs a real container: the fixture suites (`verify-crypto`,
+ * `verify-transfer`, `verify-transcode`) prove the writer and reader agree with
+ * each other, which they can both get wrong in the same way. This checks a
+ * container against the plaintext it was made from, which is the only way to
+ * catch that.
  */
 import fsp from 'node:fs/promises'
 import http from 'node:http'
