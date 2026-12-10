@@ -99,11 +99,14 @@ async function serveStatic(res, root, pathname) {
 export async function startServer({ registry, rendererDir, cloud }) {
   const token = crypto.randomBytes(24).toString('hex')
   /**
-   * Dev mode serves the page from Vite on another origin, so the renderer's
-   * ranged reads (cover art) become cross-origin requests and need CORS. With
-   * `rendererDir` set the page is same-origin and the stricter policy stands.
+   * Media responses always carry CORS headers.
+   *
+   * Dev mode serves the page from Vite on another origin, so ranged reads and
+   * the video element's CORS mode would be blocked without them. In production
+   * the page is same-origin and the headers are simply ignored — but they still
+   * matter for the panorama viewer, which needs the `<video>` element in CORS
+   * mode before its frames can be uploaded as a WebGL texture.
    */
-  const devCors = !rendererDir
   const corsPaths = ['/media/', '/thumb/', '/remote-thumb/']
   const handleMedia = createMediaHandler(registry)
 
@@ -221,7 +224,7 @@ export async function startServer({ registry, rendererDir, cloud }) {
       return
     }
 
-    if (devCors && corsPaths.some((prefix) => url.pathname.startsWith(prefix))) {
+    if (corsPaths.some((prefix) => url.pathname.startsWith(prefix))) {
       res.setHeader('Access-Control-Allow-Origin', '*')
       // `Content-Range` is not a CORS-safelisted response header: without this
       // the dev renderer reads null for the total size, which is exactly what

@@ -18,7 +18,9 @@
     "verify:i18n": "node scripts/i18n-audit.mjs",
     "verify:app": "electron scripts/verify-app.mjs",
     "verify:seek": "electron scripts/verify-seek-judgement.cjs",
-    "verify:container": "node scripts/verify-container.mjs"
+    "verify:vr": "electron scripts/verify-vr-pose.cjs",
+    "verify:container": "node scripts/verify-container.mjs",
+    "verify:spherical": "node scripts/verify-spherical.mjs"
   },
   "dependencies": {
     "@ffprobe-installer/ffprobe": "^2.1.2",

@@ -52,4 +52,25 @@
     <string name="upload_master_password_missing_cannot_encrypt_upload">缺少加密主密码，无法加密上传</string>
     <string name="upload_upload_cancelled">上传已取消</string>
     <string name="upload_upload_failed">上传失败</string>
+
+    <string name="player_vr_on">全景 / VR 模式</string>
+    <string name="player_vr_off">退出全景模式</string>
+    <string name="player_vr_settings">全景设置</string>
+    <string name="player_vr_projection">投影</string>
+    <string name="player_vr_stereo">立体格式</string>
+    <string name="player_vr_layout_mono">单目</string>
+    <string name="player_vr_layout_sbs">左右分屏</string>
+    <string name="player_vr_layout_tb">上下分屏</string>
+    <string name="player_vr_eye">显示眼</string>
+    <string name="player_vr_eye_left">左眼</string>
+    <string name="player_vr_eye_right">右眼</string>
+    <string name="player_vr_rotation">画面旋转</string>
+    <string name="player_vr_mirror_horizontal">水平镜像</string>
+    <string name="player_vr_mirror_vertical">垂直镜像</string>
+    <string name="player_vr_reset_view">重置视角</string>
+    <string name="player_vr_detected">已识别：%1$s · %2$s</string>
+    <string name="player_vr_guessed">按画面推断：%1$s · %2$s</string>
+    <string name="player_vr_nothing">文件没写投影信息，可在下面手动选择</string>
+    <string name="player_vr_remembered">已回到上次观看的角度</string>
+    <string name="player_vr_cubemap">这个视频使用立方体贴图投影，暂不支持全景播放</string>
 </resources>

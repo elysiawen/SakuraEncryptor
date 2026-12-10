@@ -52,4 +52,25 @@
     <string name="upload_master_password_missing_cannot_encrypt_upload">Master password missing; cannot encrypt the upload</string>
     <string name="upload_upload_cancelled">Upload cancelled</string>
     <string name="upload_upload_failed">Upload failed</string>
+
+    <string name="player_vr_on">360° / VR mode</string>
+    <string name="player_vr_off">Leave 360° mode</string>
+    <string name="player_vr_settings">360° settings</string>
+    <string name="player_vr_projection">Projection</string>
+    <string name="player_vr_stereo">Stereo layout</string>
+    <string name="player_vr_layout_mono">Mono</string>
+    <string name="player_vr_layout_sbs">Side by side</string>
+    <string name="player_vr_layout_tb">Top bottom</string>
+    <string name="player_vr_eye">Eye</string>
+    <string name="player_vr_eye_left">Left eye</string>
+    <string name="player_vr_eye_right">Right eye</string>
+    <string name="player_vr_rotation">Frame rotation</string>
+    <string name="player_vr_mirror_horizontal">Mirror horizontally</string>
+    <string name="player_vr_mirror_vertical">Mirror vertically</string>
+    <string name="player_vr_reset_view">Reset view</string>
+    <string name="player_vr_detected">From the file: %1$s · %2$s</string>
+    <string name="player_vr_guessed">From the picture: %1$s · %2$s</string>
+    <string name="player_vr_nothing">The file declares no projection — pick one below</string>
+    <string name="player_vr_remembered">Opened where you left it</string>
+    <string name="player_vr_cubemap">This video uses a cubemap projection, which 360° playback does not support yet</string>
 </resources>

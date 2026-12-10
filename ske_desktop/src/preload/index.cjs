@@ -328,6 +328,15 @@ contextBridge.exposeInMainWorld('ske', {
      * been stripped or damaged. This reads the type the container stores.
      */
     probeKind: (payload) => invoke('media:probeKind', payload),
+    /**
+     * Whether the open stream is a 360°/VR recording, how it is laid out, and
+     * which direction it asks to be opened at.
+     *
+     * `spherical` is null for an ordinary flat video; otherwise it carries
+     * `projection` (`equirect`/`cubemap`), `stereo` (`sbs`/`tb`), the `eye` to
+     * show, and the `pose` the stitcher wrote (heading, pitch, roll).
+     */
+    spherical: (id) => invoke('media:spherical', id),
   },
 
   /** Subtitle containers are read as text on the main side and returned decoded. */

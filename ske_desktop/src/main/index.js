@@ -655,6 +655,19 @@ function createWindow({
     console.error('[window] load failed', code, description, url)
   })
 
+  // A player window that renders nothing is impossible to diagnose from the UI
+  // alone (it draws no console of its own), so surface the renderer's own errors
+  // and crashes in the terminal that started the app.
+  win.webContents.on('console-message', (_e, level, message, line, source) => {
+    if (level >= 2) console.error(`[renderer] ${message} (${source}:${line})`)
+  })
+  win.webContents.on('preload-error', (_e, preloadPath, error) => {
+    console.error('[preload] failed', preloadPath, error)
+  })
+  win.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[renderer gone]', details.reason, details.exitCode)
+  })
+
   // External links open in the user's browser; the app shell itself never
   // navigates away, so a malicious link cannot replace the UI with a fake one.
   win.webContents.setWindowOpenHandler(({ url }) => {

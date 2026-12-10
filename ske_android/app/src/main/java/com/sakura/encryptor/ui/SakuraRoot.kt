@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -265,6 +266,9 @@ private const val TAB_SLIDE_FRACTION = 8
  */
 private const val DRAWER_WIDTH_FRACTION = 0.61f
 
+/** Upper bound for the drawer width, in dp. */
+private const val MAX_DRAWER_WIDTH_DP = 360f
+
 /** -1 = moving left through the destinations, 1 = moving right, 0 = not a switch. */
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): Int {
     val from = Routes.mainDestinations.indexOf(initialState.destination.route)
@@ -296,6 +300,17 @@ private fun SakuraNavigation(
     // sub-screens have a back arrow instead.
     val drawerEnabled = currentRoute in Routes.mainDestinations
     val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
+
+    // Material anchors the drawer's closed position to its current width, so a
+    // window resize can leave the stale offset nearer the open anchor and snap
+    // the drawer open by itself. While a full-screen screen owns the window the
+    // drawer cannot be dismissed by hand — gestures are off — so put it back.
+    LaunchedEffect(drawerEnabled) {
+        if (drawerEnabled) return@LaunchedEffect
+        snapshotFlow { drawerState.isOpen }.collect { isOpen ->
+            if (isOpen) drawerState.snapTo(DrawerValue.Closed)
+        }
+    }
 
     val openPlayer: (String, String, PlaybackSource, String) -> Unit = { uri, name, source, dir ->
         navController.navigate(Routes.player(uri, name, source.name, dir))
@@ -491,7 +506,13 @@ private fun SakuraDrawer(
     currentRoute: String?,
     onSelect: (String) -> Unit,
 ) {
-    val drawerWidth = (LocalConfiguration.current.screenWidthDp * DRAWER_WIDTH_FRACTION).dp
+    // Capped so the width does not swing with the window: the drawer's closed
+    // offset is derived from it, and a large change (rotating to landscape)
+    // would make the stale offset read as "open". 360dp is the width Material
+    // itself clamps drawer sheets to.
+    val drawerWidth = (LocalConfiguration.current.screenWidthDp * DRAWER_WIDTH_FRACTION)
+        .coerceAtMost(MAX_DRAWER_WIDTH_DP)
+        .dp
 
     ModalDrawerSheet(
         // requiredWidth rather than width: Material clamps drawer sheets to

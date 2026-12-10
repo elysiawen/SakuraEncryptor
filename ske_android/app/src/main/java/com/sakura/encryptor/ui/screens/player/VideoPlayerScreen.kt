@@ -1,6 +1,15 @@
 package com.sakura.encryptor.ui.screens.player
 
 import com.sakura.encryptor.R
+import com.sakura.encryptor.core.vr.Projection
+import com.sakura.encryptor.core.vr.SphericalInfo
+import com.sakura.encryptor.core.vr.StoredVrPose
+import com.sakura.encryptor.core.vr.VrEye
+import com.sakura.encryptor.core.vr.VrLayout
+import com.sakura.encryptor.core.vr.VrPose
+import com.sakura.encryptor.core.vr.VrPoseStore
+import com.sakura.encryptor.core.vr.VrRendererView
+import com.sakura.encryptor.core.vr.probeSphericalFile
 import com.sakura.encryptor.ui.i18n.t
 
 import android.app.Activity
@@ -18,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +45,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -44,9 +56,12 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.PanoramaPhotosphere
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +102,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -106,9 +122,13 @@ import com.sakura.encryptor.ui.components.describePlaybackError
 import com.sakura.encryptor.ui.navigation.PlaybackSource
 import com.sakura.encryptor.ui.rememberAppViewModel
 import com.sakura.encryptor.ui.util.formatDuration
+import java.io.File
+import kotlin.coroutines.resume
+import kotlin.math.PI
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import com.sakura.encryptor.core.player.MetadataReader
 import com.sakura.encryptor.ui.components.MetadataDialog
@@ -229,6 +249,115 @@ fun VideoPlayerScreen(
     // Metadata panel state; null means closed.
     var metaState by remember { mutableStateOf<MetadataState?>(null) }
 
+    var currentName by remember { mutableStateOf(displayName) }
+
+    // ---- 360°/VR ------------------------------------------------------------
+    // ExoPlayer keeps decoding; a GL surface turns the frames back into a
+    // panorama. How to read the frame (projection, stereo layout, rotation) is
+    // decided when VR is entered: what this file was left at wins, then what the
+    // file declares, then what the picture itself shows.
+    val vrStore = remember(context) { VrPoseStore(context) }
+    var vrMode by remember { mutableStateOf(false) }
+    var vrPose by remember { mutableStateOf(VrPose()) }
+    var vrLayout by remember { mutableStateOf(VrLayout.MONO) }
+    var vrEye by remember { mutableStateOf(VrEye.LEFT) }
+    var vrProjection by remember { mutableStateOf(Projection.EQUIRECT_360) }
+    var vrSheetOpen by remember { mutableStateOf(false) }
+    var vrDetection by remember { mutableStateOf<String?>(null) }
+    var vrView by remember { mutableStateOf<VrRendererView?>(null) }
+    var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
+
+    /** Quarter turns currently applied, in degrees, for the switch row. */
+    fun vrRotationDegrees(): Int =
+        (((vrPose.rotation * 180f / PI.toFloat()).roundToInt() % 360) + 360) % 360
+
+    fun vrKey(): String = vrStore.keyFor(currentName)
+
+    /** Persist how this file was left, so it opens the same way next time. */
+    fun rememberVrState() {
+        vrStore.save(
+            vrKey(),
+            StoredVrPose(
+                rotation = vrRotationDegrees(),
+                mirrorX = vrPose.mirrorX,
+                mirrorY = vrPose.mirrorY,
+                layout = vrLayout,
+                eye = vrEye,
+                projection = vrProjection,
+                yaw = vrPose.yawDegrees,
+                pitch = vrPose.pitchDegrees,
+            ),
+        )
+    }
+
+    /**
+     * Which projection one eye of the frame holds, from its shape: a 180°
+     * recording stops at ±90°, so one eye is square, while a full sphere is
+     * twice as wide as it is tall. Reading a VR180 file as a sphere is what makes
+     * it open looking at the back of the room.
+     */
+    fun projectionForFrame(layout: VrLayout): Projection {
+        val width = videoSize.width
+        val height = videoSize.height
+        if (width <= 0 || height <= 0) return Projection.EQUIRECT_360
+        val eyeWidth = if (layout == VrLayout.SIDE_BY_SIDE) width / 2f else width.toFloat()
+        val eyeHeight = if (layout == VrLayout.TOP_BOTTOM) height / 2f else height.toFloat()
+        return if (eyeWidth / eyeHeight < 1.25f) Projection.EQUIRECT_180 else Projection.EQUIRECT_360
+    }
+
+    fun layoutLabel(layout: VrLayout): String = t(
+        when (layout) {
+            VrLayout.SIDE_BY_SIDE -> R.string.player_vr_layout_sbs
+            VrLayout.TOP_BOTTOM -> R.string.player_vr_layout_tb
+            VrLayout.MONO -> R.string.player_vr_layout_mono
+        },
+    )
+
+    fun projectionLabel(projection: Projection): String = when (projection) {
+        Projection.EQUIRECT_180 -> "180°"
+        Projection.EQUIRECT_360 -> "360°"
+        Projection.CUBEMAP -> "cubemap"
+    }
+
+    /** Push the current reading of the frame to the GL surface, if it exists. */
+    fun applyVrState() {
+        vrView?.let { view ->
+            view.setLayout(vrLayout, vrEye)
+            view.setProjection(vrProjection)
+            view.setPose(vrPose)
+        }
+    }
+
+    /**
+     * Hand the video between the two surfaces. PlayerView owns a surface of its
+     * own, so it has to let go before the panorama can take the frames, and the
+     * panorama has to release it before the flat view can draw again.
+     */
+    fun toggleVr() {
+        if (!vrMode) {
+            vrMode = true
+            controlsVisible = true
+            return
+        }
+        rememberVrState()
+        exoPlayer.setVideoSurface(null)
+        vrMode = false
+        vrView = null
+        vrDetection = null
+        controlsVisible = true
+    }
+
+    // Leaving the screen (or the file) keeps the angle this one was watched at.
+    DisposableEffect(vrMode) {
+        onDispose {
+            if (vrMode) {
+                rememberVrState()
+                exoPlayer.setVideoSurface(null)
+            }
+        }
+    }
+
+
     // Set when playback fails irrecoverably, so the user sees a reason and a
     // way out instead of a black rectangle.
     var playbackError by remember { mutableStateOf<String?>(null) }
@@ -238,7 +367,6 @@ fun VideoPlayerScreen(
     // switching episodes stays inside this screen — no re-navigation, so the
     // player instance (and its buffer) survives.
     var currentUri by remember { mutableStateOf(uri) }
-    var currentName by remember { mutableStateOf(displayName) }
     val playerScope = rememberCoroutineScope()
 
     fun playItem(item: PlaylistItem) {
@@ -352,6 +480,10 @@ fun VideoPlayerScreen(
                 playbackError = describePlaybackError(error)
             }
 
+            override fun onVideoSizeChanged(size: VideoSize) {
+                videoSize = size
+            }
+
             override fun onCues(cueGroup: CueGroup) {
                 val lines = cueGroup.cues
                     .asSequence()
@@ -366,6 +498,72 @@ fun VideoPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
+    }
+
+    // Arrange the panorama the first time VR is switched on for this file: a
+    // saved pose, then the file's metadata, then the picture itself.
+    LaunchedEffect(vrMode, currentUri, videoSize, vrView) {
+        if (!vrMode) return@LaunchedEffect
+        val view = vrView ?: return@LaunchedEffect
+
+        val saved = vrStore.load(vrKey())
+        if (saved != null) {
+            vrLayout = saved.layout
+            vrEye = saved.eye
+            vrProjection = saved.projection
+            var pose = vrPose.withRotation(saved.rotation)
+                .copy(mirrorX = saved.mirrorX, mirrorY = saved.mirrorY)
+            if (saved.yaw != null && saved.pitch != null) {
+                pose = pose.withView(saved.yaw, saved.pitch)
+            }
+            vrPose = pose
+            vrDetection = t(R.string.player_vr_remembered)
+            applyVrState()
+            return@LaunchedEffect
+        }
+
+        // Only a local, unencrypted file can be asked about its boxes; a container
+        // or a remote stream is not a path, and the picture probe below covers it.
+        val info = runCatching {
+            localFilePath(currentUri)?.let { probeSphericalFile(File(it)) } ?: SphericalInfo()
+        }.getOrDefault(SphericalInfo())
+
+        if (info.projection == Projection.CUBEMAP) {
+            vrDetection = t(R.string.player_vr_cubemap)
+            return@LaunchedEffect
+        }
+
+        var layout = info.stereo
+        if (layout == VrLayout.MONO) {
+            // Many VR180 recordings carry no metadata at all; the only witness is
+            // that the frame holds the same scene twice.
+            layout = suspendCancellableCoroutine { continuation ->
+                view.probeLayout { found -> continuation.resume(found) }
+            }
+        }
+        val guessed = info.stereo == VrLayout.MONO && layout != VrLayout.MONO
+        val projection = projectionForFrame(layout)
+
+        var pose = vrPose
+        info.pose?.let { declared ->
+            // The pose turns the recording; the viewer turns against it, and a
+            // roll is the same quarter turn the buttons apply.
+            pose = pose
+                .withView(-declared.yawDegrees, declared.pitchDegrees)
+                .withRotation(declared.rollDegrees.roundToInt())
+        }
+
+        vrLayout = layout
+        vrEye = info.eye
+        vrProjection = projection
+        vrPose = pose
+        vrDetection = when {
+            info.source != SphericalInfo.Source.NONE ->
+                t(R.string.player_vr_detected, projectionLabel(projection), layoutLabel(layout))
+            guessed -> t(R.string.player_vr_guessed, projectionLabel(projection), layoutLabel(layout))
+            else -> t(R.string.player_vr_nothing)
+        }
+        applyVrState()
     }
 
     // A type inferred from the name is only as good as the name, and for a
@@ -549,25 +747,55 @@ fun VideoPlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    // Subtitles are drawn by Compose; see [subtitleText].
-                    subtitleView?.visibility = android.view.View.GONE
-                }
-            },
-            update = { it.player = exoPlayer },
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (vrMode) {
+            // The panorama: ExoPlayer renders into a surface this view owns, and
+            // the shader turns every pixel back into a direction to sample.
+            AndroidView(
+                factory = { ctx ->
+                    VrRendererView(ctx).also { view ->
+                        view.onVideoSurface = { surface -> exoPlayer.setVideoSurface(surface) }
+                        view.setLayout(vrLayout, vrEye)
+                        view.setProjection(vrProjection)
+                        view.setPose(vrPose)
+                        vrView = view
+                    }
+                },
+                update = { view ->
+                    view.setLayout(vrLayout, vrEye)
+                    view.setProjection(vrProjection)
+                    view.setPose(vrPose)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        // Subtitles are drawn by Compose; see [subtitleText].
+                        subtitleView?.visibility = android.view.View.GONE
+                    }
+                },
+                update = { it.player = exoPlayer },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // ---- gestures -------------------------------------------------------
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(vrMode) {
+                    if (!vrMode) return@pointerInput
+                    detectTransformGestures { _, _, zoom, _ ->
+                        // Fingers apart zooms in, which is a narrower field of view.
+                        vrPose = vrPose.zoom(1f / zoom)
+                        vrView?.setPose(vrPose)
+                    }
+                }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { controlsVisible = !controlsVisible },
@@ -595,6 +823,19 @@ fun VideoPlayerScreen(
 
                             accumulatedX += change.positionChange().x
                             accumulatedY += change.positionChange().y
+
+                            // In VR a drag looks around instead of seeking: there
+                            // is no timeline to nudge when the picture is a sphere.
+                            if (vrMode) {
+                                vrPose = vrPose.orbit(
+                                    dx = change.positionChange().x,
+                                    dy = change.positionChange().y,
+                                    heightPx = size.height,
+                                )
+                                vrView?.setPose(vrPose)
+                                change.consume()
+                                continue
+                            }
 
                             if (gesture == VideoGesture.NONE) {
                                 val threshold = 16.dp.toPx()
@@ -801,6 +1042,41 @@ fun VideoPlayerScreen(
                         }
                     }
 
+                    // 360°/VR: the same frames, read as a panorama instead of a
+                    // rectangle. Labelled rather than icon-only — a sphere glyph
+                    // among five other glyphs is not something a viewer finds.
+                    TextButton(
+                        onClick = { toggleVr() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PanoramaPhotosphere,
+                            contentDescription = if (vrMode) {
+                                t(R.string.player_vr_off)
+                            } else {
+                                t(R.string.player_vr_on)
+                            },
+                            tint = if (vrMode) MaterialTheme.colorScheme.primary else Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "360°",
+                            color = if (vrMode) MaterialTheme.colorScheme.primary else Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+
+                    if (vrMode) {
+                        IconButton(onClick = { vrSheetOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = t(R.string.player_vr_settings),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
                     // Landscape is where a film belongs; the button brings the
                     // screen back afterwards.
                     IconButton(onClick = { toggleOrientation() }) {
@@ -906,6 +1182,56 @@ fun VideoPlayerScreen(
                 retryToken++
             },
             onBack = onBack,
+        )
+    }
+
+    if (vrSheetOpen && vrMode) {
+        VrSettingsDialog(
+            detection = vrDetection,
+            projection = vrProjection,
+            layout = vrLayout,
+            eye = vrEye,
+            rotationDegrees = vrRotationDegrees(),
+            mirrorX = vrPose.mirrorX,
+            mirrorY = vrPose.mirrorY,
+            onProjection = {
+                vrProjection = it
+                applyVrState()
+                rememberVrState()
+            },
+            onLayout = {
+                vrLayout = it
+                // The frame's shape decides 180 or 360; a hand-picked layout may
+                // change that, so re-derive it rather than leaving a stale guess.
+                vrProjection = projectionForFrame(it)
+                applyVrState()
+                rememberVrState()
+            },
+            onEye = {
+                vrEye = it
+                applyVrState()
+                rememberVrState()
+            },
+            onRotation = {
+                vrPose = vrPose.withRotation(it)
+                applyVrState()
+                rememberVrState()
+            },
+            onMirrorX = {
+                vrPose = vrPose.copy(mirrorX = !vrPose.mirrorX)
+                applyVrState()
+                rememberVrState()
+            },
+            onMirrorY = {
+                vrPose = vrPose.copy(mirrorY = !vrPose.mirrorY)
+                applyVrState()
+                rememberVrState()
+            },
+            onResetView = {
+                vrPose = vrPose.resetView()
+                applyVrState()
+            },
+            onDismiss = { vrSheetOpen = false },
         )
     }
 
@@ -1034,6 +1360,158 @@ private suspend fun loadMetadata(
     }.getOrElse { err ->
         MetadataState(error = err.message ?: err.javaClass.simpleName)
     }
+}
+
+/**
+ * The VR settings sheet: what the frame is, and how it is being read.
+ *
+ * Every switch here is also written to the per-file pose, so a recording that
+ * needed a quarter turn or a side-by-side layout opens that way next time.
+ */
+@Composable
+private fun VrSettingsDialog(
+    detection: String?,
+    projection: Projection,
+    layout: VrLayout,
+    eye: VrEye,
+    rotationDegrees: Int,
+    mirrorX: Boolean,
+    mirrorY: Boolean,
+    onProjection: (Projection) -> Unit,
+    onLayout: (VrLayout) -> Unit,
+    onEye: (VrEye) -> Unit,
+    onRotation: (Int) -> Unit,
+    onMirrorX: () -> Unit,
+    onMirrorY: () -> Unit,
+    onResetView: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t(R.string.player_vr_settings)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                detection?.let { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+
+                VrChoiceRow(
+                    title = t(R.string.player_vr_projection),
+                    options = listOf(
+                        "360°" to (projection == Projection.EQUIRECT_360),
+                        "180°" to (projection == Projection.EQUIRECT_180),
+                    ),
+                    onPick = { index ->
+                        onProjection(
+                            if (index == 1) Projection.EQUIRECT_180 else Projection.EQUIRECT_360,
+                        )
+                    },
+                )
+
+                VrChoiceRow(
+                    title = t(R.string.player_vr_stereo),
+                    options = listOf(
+                        t(R.string.player_vr_layout_mono) to (layout == VrLayout.MONO),
+                        t(R.string.player_vr_layout_sbs) to (layout == VrLayout.SIDE_BY_SIDE),
+                        t(R.string.player_vr_layout_tb) to (layout == VrLayout.TOP_BOTTOM),
+                    ),
+                    onPick = { index ->
+                        onLayout(
+                            when (index) {
+                                1 -> VrLayout.SIDE_BY_SIDE
+                                2 -> VrLayout.TOP_BOTTOM
+                                else -> VrLayout.MONO
+                            },
+                        )
+                    },
+                )
+
+                if (layout != VrLayout.MONO) {
+                    VrChoiceRow(
+                        title = t(R.string.player_vr_eye),
+                        options = listOf(
+                            t(R.string.player_vr_eye_left) to (eye == VrEye.LEFT),
+                            t(R.string.player_vr_eye_right) to (eye == VrEye.RIGHT),
+                        ),
+                        onPick = { index -> onEye(if (index == 1) VrEye.RIGHT else VrEye.LEFT) },
+                    )
+                }
+
+                VrChoiceRow(
+                    title = t(R.string.player_vr_rotation),
+                    options = listOf(
+                        "0°" to (rotationDegrees == 0),
+                        "90°" to (rotationDegrees == 90),
+                        "180°" to (rotationDegrees == 180),
+                        "270°" to (rotationDegrees == 270),
+                    ),
+                    onPick = { index -> onRotation(index * 90) },
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    FilterChip(
+                        selected = mirrorX,
+                        onClick = onMirrorX,
+                        label = { Text(t(R.string.player_vr_mirror_horizontal)) },
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                    FilterChip(
+                        selected = mirrorY,
+                        onClick = onMirrorY,
+                        label = { Text(t(R.string.player_vr_mirror_vertical)) },
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                TextButton(onClick = onResetView) { Text(t(R.string.player_vr_reset_view)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(t(R.string.player_done)) }
+        },
+    )
+}
+
+/** One labelled row of mutually exclusive choices, as chips so they fit a row. */
+@Composable
+private fun VrChoiceRow(
+    title: String,
+    options: List<Pair<String, Boolean>>,
+    onPick: (Int) -> Unit,
+) {
+    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+        Text(text = title, style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            options.forEachIndexed { index, (label, selected) ->
+                FilterChip(
+                    selected = selected,
+                    onClick = { onPick(index) },
+                    label = { Text(label) },
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+/** The path behind a local `file://` URI, or null for anything else. */
+private fun localFilePath(uri: String): String? = when {
+    uri.startsWith("file://") -> android.net.Uri.decode(uri.removePrefix("file://"))
+    uri.startsWith("/") -> uri
+    else -> null
 }
 
 @Composable

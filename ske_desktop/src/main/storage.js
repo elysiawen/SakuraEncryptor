@@ -38,6 +38,11 @@ export const DEFAULT_SETTINGS = {
   playback: {
     seekStep: 5,
     volume: 1,
+    /**
+     * Muted is stored next to the level rather than as a level of zero, so
+     * muting and coming back does not lose the volume the viewer had set.
+     */
+    muted: false,
     autoPlayNext: true,
     /** Empty means "find mpv/VLC/PotPlayer yourself", which is the usual case. */
     externalPlayer: '',

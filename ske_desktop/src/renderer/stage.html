@@ -13,8 +13,16 @@
          real title from the file name in the active language. -->
     <title>Sakura Encryptor</title>
   </head>
-  <body>
-    <div id="app"></div>
+  <body style="margin: 0; background: #0a0a0a">
+    <!-- Replaced the moment the app mounts. If the module never loads, this line
+         is the only evidence left on screen that the window itself is fine. The
+         styling sits on the child: Vue mounts into #app and keeps its own
+         attributes, so anything on the container would stay in the layout. -->
+    <div id="app">
+      <p style="margin:0;padding:20px;color:#7d7d85;font:12px/1.7 system-ui,sans-serif">
+        正在加载播放器…
+      </p>
+    </div>
     <script type="module" src="./stage-main.js"></script>
   </body>
 </html>

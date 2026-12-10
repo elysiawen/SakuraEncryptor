@@ -12,6 +12,7 @@ import { listPlayers, playExternal } from './external-player.js'
 import { decryptName, deriveNameKey, encryptName } from './ske-names.js'
 import { applyLanguage, currentLocale, t } from './i18n.js'
 import { kindOfMime } from './media-router.js'
+import { probeSpherical } from './spherical.js'
 
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -730,6 +731,24 @@ export function registerIpc({
       encrypted: typeof session.metadata === 'function',
       meta: await registry.metadata(id),
     }
+  })
+
+  /**
+   * Whether the playing stream is a 360°/VR recording, and how it is laid out.
+   *
+   * Probed over the loopback URL rather than a path, so this works for an
+   * encrypted container exactly as it does for a plain file: ffprobe reads it
+   * through the same decrypting range endpoint the player uses.
+   * `null` means "no such metadata" — an ordinary flat video.
+   */
+  handle('media:spherical', async (_e, id) => {
+    const server = serverInfo()
+    const session = registry.get(id)
+    if (!server || !session) return { spherical: null }
+    const spherical = await probeSpherical(
+      `${server.origin}/media/${id}?t=${server.token}`,
+    )
+    return { spherical }
   })
 
   /**
