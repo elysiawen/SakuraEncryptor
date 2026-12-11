@@ -37,10 +37,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -116,6 +118,7 @@ import com.sakura.encryptor.core.subtitle.SubtitleMatcher
 import com.sakura.encryptor.core.subtitle.SubtitleTrack
 import com.sakura.encryptor.data.prefs.SettingsStore
 import com.sakura.encryptor.ui.appContainer
+import com.sakura.encryptor.ui.components.ImmersiveFullscreen
 import com.sakura.encryptor.ui.components.PlaybackErrorOverlay
 import com.sakura.encryptor.ui.components.PlaylistSheet
 import com.sakura.encryptor.ui.components.describePlaybackError
@@ -195,28 +198,6 @@ fun VideoPlayerScreen(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
-
-    // ---- orientation --------------------------------------------------------
-    // A film is meant to be watched in landscape, so the player offers a button
-    // for it. The activity handles the orientation change itself, so the
-    // playback survives the rotation.
-    val isLandscape =
-        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    // What the app looked like before the player forced an orientation. It is
-    // restored when the player closes, so the rest of the app is not left
-    // sideways.
-    val orientationBefore = remember(activity) {
-        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
-
-    fun toggleOrientation() {
-        val act = activity ?: return
-        act.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
-    }
 
     var isDragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableLongStateOf(0L) }
@@ -369,6 +350,50 @@ fun VideoPlayerScreen(
     var currentUri by remember { mutableStateOf(uri) }
     val playerScope = rememberCoroutineScope()
 
+    // ---- orientation --------------------------------------------------------
+    // The shape of the file decides how it is watched: a film belongs in
+    // landscape, a phone-shot clip in portrait, and the screen turns to match as
+    // soon as the decoder reports the size. The activity handles the rotation
+    // itself, so the playback survives it.
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // What the app looked like before the player forced an orientation. It is
+    // restored when the player closes, so the rest of the app is not left
+    // sideways.
+    val orientationBefore = remember(activity) {
+        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    // The user's own answer, remembered against the file it was given for.
+    // Tapping the button must not be undone by the next size report, while the
+    // next episode is a different video and gets judged on its own proportions.
+    var pinnedUri by remember { mutableStateOf<String?>(null) }
+
+    fun toggleOrientation() {
+        val act = activity ?: return
+        pinnedUri = currentUri
+        act.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    // Keyed on the two numbers rather than the [VideoSize] object: only a change
+    // of shape is worth turning the screen for, and a new report of the same
+    // shape should not undo a rotation the user has since asked for.
+    LaunchedEffect(currentUri, videoSize.width, videoSize.height, pinnedUri) {
+        val act = activity ?: return@LaunchedEffect
+        if (pinnedUri == currentUri) return@LaunchedEffect
+        val landscape = landscapeForFrame(videoSize.width, videoSize.height)
+            ?: return@LaunchedEffect
+        act.requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+    }
+
     fun playItem(item: PlaylistItem) {
         playerScope.launch {
             val resolved = container.playlistRepository
@@ -417,6 +442,10 @@ fun VideoPlayerScreen(
     }
 
     var gestureHint by remember { mutableStateOf<String?>(null) }
+
+    // The video owns the whole display: the status bar and the gesture handle
+    // would only sit on top of it. They come back when this screen closes.
+    ImmersiveFullscreen()
 
     DisposableEffect(Unit) {
         // Watching a video should not be interrupted by the screen timing out.
@@ -742,6 +771,9 @@ fun VideoPlayerScreen(
     val shownPosition = if (isDragging) dragPosition else positionMs
     val sliderMax = durationMs.toFloat().coerceAtLeast(1f)
 
+    // Zero while the player hides the status bar, which is the normal state.
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -971,7 +1003,11 @@ fun VideoPlayerScreen(
                         .background(
                             Brush.verticalGradient(listOf(Color(0xB3000000), Color(0x00000000)))
                         )
-                        .statusBarsPadding()
+                        // The status bar is hidden here, so its inset is zero and
+                        // a bare statusBarsPadding would glue the buttons to the
+                        // top edge — right where the notification shade is pulled
+                        // from. A minimum keeps them reachable.
+                        .padding(top = maxOf(statusBarTop, 10.dp))
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
