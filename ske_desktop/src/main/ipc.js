@@ -151,6 +151,15 @@ export function registerIpc({
    * map lets the window's `closed` event release exactly that window's streams.
    */
   const mediaOwners = new Map()
+
+  /**
+   * Video probes the upload dialog is waiting on, keyed by its request id.
+   *
+   * A folder can hold dozens of videos, so the check is cancellable: skipping it
+   * has to stop the queue behind the current probe rather than let it finish
+   * minutes after the dialog closed.
+   */
+  const inspectJobs = new Map()
   handle('app:info', () => {
     const server = serverInfo()
     return {
@@ -1215,23 +1224,11 @@ export function registerIpc({
    * Turn paths dropped onto the window into upload candidates.
    *
    * A drop hands the renderer `File` objects and nothing else — no size, no
-   * check that the thing still exists. Both are done here, and anything that
-   * vanished or turned out to be a folder is simply left out of the batch.
+   * check that the thing still exists, and a folder arrives as one path. The
+   * queue expands folders and reports what it skipped; a file that vanished is
+   * left out of the batch rather than failing the drop.
    */
-  handle('uploads:prepare', async (_e, paths = []) => {
-    const files = []
-    for (const value of Array.isArray(paths) ? paths : []) {
-      if (typeof value !== 'string' || !value) continue
-      try {
-        const stat = await fsp.stat(value)
-        if (!stat.isFile()) continue
-        files.push({ path: value, name: path.basename(value), size: stat.size })
-      } catch {
-        // Gone, or not readable: the rest of the drop is still worth uploading.
-      }
-    }
-    return { files }
-  })
+  handle('uploads:prepare', (_e, paths = []) => uploads.prepare(paths))
 
   handle('uploads:add', (_e, payload = {}) => {
     // The gate covers writes too: an unlocked folder is not an invitation to
@@ -1247,14 +1244,35 @@ export function registerIpc({
    * offer a transcode. A missing ffmpeg is not an error here: the answer is
    * simply "nothing found", because the upload still works — it just cannot be
    * checked or fixed on this machine.
+   *
+   * A folder can carry many videos, so progress is pushed back to the window
+   * that asked and the batch can be cancelled from the dialog.
    */
-  handle('uploads:inspect', async (_e, payload = {}) => {
+  handle('uploads:inspect', async (event, payload = {}) => {
     const files = payload?.files || payload?.paths || []
+    const id = String(payload?.id || '')
+    const controller = new AbortController()
+    if (id) inspectJobs.set(id, controller)
+
     try {
-      return await uploads.inspect(files)
+      return await uploads.inspect(files, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (event.sender.isDestroyed()) return
+          event.sender.send('uploads:inspectProgress', { id, ...progress })
+        },
+      })
     } catch (err) {
-      return { checked: 0, blocked: [], error: err.message }
+      return { checked: 0, blocked: [], videos: [], error: err.message }
+    } finally {
+      if (id) inspectJobs.delete(id)
     }
+  })
+
+  /** Stop a running batch check; the dialog is closing or the user skipped it. */
+  handle('uploads:inspectCancel', (_e, id) => {
+    inspectJobs.get(String(id || ''))?.abort()
+    return { cancelled: true }
   })
 
   handle('uploads:cancel', (_e, id) => ({ cancelled: uploads.cancel(id), uploads: uploads.snapshot() }))

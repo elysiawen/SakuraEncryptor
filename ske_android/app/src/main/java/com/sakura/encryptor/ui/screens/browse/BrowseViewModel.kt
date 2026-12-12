@@ -432,22 +432,78 @@ class BrowseViewModel(
         }.getOrDefault(MediaKind.OTHER)
     }
 
-    /** Queue a download job for the selection; `.ske` files are decrypted too. */
+    /**
+     * Queue a download job for the selection; `.ske` files are decrypted too.
+     *
+     * Folders are expanded here rather than rejected: the tree is walked on the
+     * remote side, every file becomes its own resumable task, and each keeps the
+     * folder path it came from so the decrypted output mirrors the remote
+     * structure instead of collapsing into one flat folder.
+     */
     fun download(entries: List<DecryptedEntry>) {
-        val files = entries.filter { !it.isDir }
-        if (files.isEmpty()) {
+        if (entries.isEmpty()) {
             send(Event.Message(t(R.string.browse_select_files_download)))
             return
         }
         viewModelScope.launch {
+            val key = runCatching { nameKey() }.getOrNull()
+            if (key == null) {
+                send(Event.Message(t(R.string.browse_select_files_download)))
+                return@launch
+            }
+            val base = _state.value.path.trimEnd('/')
+
+            // remotePath to displayName-relative-output, paired with the entry
+            // that carries the size.
+            val files = mutableListOf<Triple<String, String, DecryptedEntry>>()
+            for (entry in entries) {
+                val remotePath = "$base/${entry.raw.name}"
+                if (entry.isDir) {
+                    collectFolderFiles(remotePath, entry.displayName, key, files)
+                } else {
+                    files += Triple(remotePath, entry.displayName, entry)
+                }
+            }
+
+            if (files.isEmpty()) {
+                send(Event.Message(t(R.string.browse_select_files_download)))
+                return@launch
+            }
+
             send(Event.Message(t(R.string.browse_added_file_download_queue, files.size)))
-            for (entry in files) {
-                val remotePath = "${_state.value.path.trimEnd('/')}/${entry.raw.name}"
-                val id = downloadManager.enqueue(entry, remotePath)
+            for ((remotePath, relativeName, entry) in files) {
+                val id = downloadManager.enqueue(entry, remotePath, relativeName)
                 downloadManager.start(id)
             }
         }
         clearSelection()
+    }
+
+    /**
+     * Walk [folderRemotePath] and append every file under it to [out].
+     *
+     * [relativeName] is the decrypted folder path seen by the user, so the
+     * downloaded file keeps readable directory names. A depth cap stops a
+     * malformed listing (a folder that lists itself) from looping forever.
+     */
+    private suspend fun collectFolderFiles(
+        folderRemotePath: String,
+        relativeName: String,
+        key: ByteArray,
+        out: MutableList<Triple<String, String, DecryptedEntry>>,
+        depth: Int = 0,
+    ) {
+        if (depth > MAX_FOLDER_DEPTH) return
+        val children = runCatching { repository.list(folderRemotePath, key) }.getOrNull() ?: return
+        for (child in children) {
+            val childRemote = "$folderRemotePath/${child.raw.name}"
+            val childRelative = "$relativeName/${child.displayName}"
+            if (child.isDir) {
+                collectFolderFiles(childRemote, childRelative, key, out, depth + 1)
+            } else {
+                out += Triple(childRemote, childRelative, child)
+            }
+        }
     }
 
     /** Default remote names for [uris], prefilled in the upload dialog. */
@@ -666,4 +722,9 @@ class BrowseViewModel(
     }
 
     private fun send(event: Event) = viewModelScope.launch { _events.send(event) }
+
+    private companion object {
+        /** Guard against a listing that points a folder at itself. */
+        const val MAX_FOLDER_DEPTH = 32
+    }
 }

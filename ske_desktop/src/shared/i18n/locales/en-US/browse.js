@@ -28,9 +28,10 @@ export default {
   mkdirDesc: 'The name is stored as an encrypted token in the cloud tree; untick to use a plain name.',
 
   dropTitle: 'Release to upload to “{path}”',
-  dropHint: 'Encrypts and uploads with your settings once confirmed',
-  dragNoFiles: 'Nothing droppable in what you dragged in (folders are not expanded)',
-  ignoredFolders: 'Ignored {count} folders',
+  dropHint: 'Folders keep their structure; encrypts and uploads with your settings once confirmed',
+  dragNoFiles: 'Nothing in that drop can be uploaded',
+  dropSkipped: 'Skipped {count} unreadable or unsupported items',
+  dropTruncated: 'Too many files: only the first {max} were kept',
   pickFailed: 'Could not open the file picker',
   uploadQueued: 'Queued {count} files for upload',
   uploadFailed: '{count} files failed to upload: {error}',
@@ -44,9 +45,13 @@ export default {
   uploadEncryptHint: 'Files are encrypted into containers on this machine first, so the cloud only ever sees ciphertext.',
   uploadAdding: 'Adding…',
   uploadCount: 'Upload {count} files',
+  uploadMoreFiles: '{count} more files are not listed',
+  uploadMoreBlocked: '{count} more videos are not listed',
 
   /** The streaming check that runs before a video is uploaded. */
   streamChecking: 'Checking whether these videos can stream…',
+  streamCheckingProgress: 'Checking videos {done}/{total}…',
+  streamSkipCheck: 'Skip check',
   streamTitle: '{count} videos cannot stream as they are',
   streamSummaryFatal: 'These will show a black frame or play silently.',
   streamSummaryDegraded: 'These play, but seeking will be slow.',

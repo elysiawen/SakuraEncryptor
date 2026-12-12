@@ -40,12 +40,31 @@ export async function refreshUploads() {
  * Turn paths dropped onto the window into upload candidates.
  *
  * A drop yields `File` objects with no size and no guarantee the file still
- * exists; the main process answers both and drops folders from the list.
+ * exists; the main process answers both. A dropped folder is expanded into one
+ * entry per file, each carrying the relative `dir` it keeps on the server, and
+ * the payload says how many entries were skipped or cut off.
  */
 export async function prepareUploads(paths) {
   const res = await window.ske.uploads.prepare(paths)
   if (!res?.ok) throw new Error(res?.error || t('errors.readDroppedFailed'))
-  return res.files || []
+  return {
+    files: res.files || [],
+    skipped: res.skipped || 0,
+    /** True when the drop held more than `limit` files and the walk stopped. */
+    truncated: !!res.truncated,
+    limit: Number(res.limit) || 0,
+  }
+}
+
+/** Progress of a batch video probe, keyed by the dialog's request id. */
+export function onUploadInspectProgress(handler) {
+  return window.ske?.uploads?.onInspectProgress?.(handler) || (() => {})
+}
+
+/** Stop probing: the dialog was closed, or the user skipped the check. */
+export function cancelUploadInspect(id) {
+  if (!id) return
+  window.ske?.uploads?.cancelInspect?.(id).catch?.(() => {})
 }
 
 /**
@@ -80,6 +99,8 @@ export async function enqueueUploads({
     path: file.path,
     name: file.name,
     size: file.size,
+    // A file from a dropped folder keeps its relative directory on the server.
+    dir: file.dir || '',
   }))
 
   // Same reason as `files`: the dialog keeps probe results in reactive state,

@@ -33,6 +33,7 @@ import { encryptFile } from './ske-writer.js'
 import { inspectVideo, isVideoFile } from './streamability.js'
 import { makeThumbnail } from './thumbnails.js'
 import { transcodeToStreamable } from './transcode.js'
+import { safeSegment } from './fs-names.js'
 
 /**
  * Two at a time, like the other queues: AES-GCM saturates a core and the rest
@@ -41,11 +42,55 @@ import { transcodeToStreamable } from './transcode.js'
 const DEFAULT_CONCURRENT = 2
 const EMIT_INTERVAL_MS = 150
 
+/**
+ * Limits for expanding a dropped folder.
+ *
+ * The walk happens before the confirmation dialog, so it has to stay bounded: a
+ * folder that turns out to be a whole disk must produce a report, not a frozen
+ * window. A tree larger than this is truncated and the caller says so — files
+ * are never dropped silently.
+ */
+const PREPARE_MAX_FILES = 5000
+const PREPARE_MAX_DEPTH = 24
+
+/** Files a dropped folder carries that are never worth uploading. */
+const IGNORED_NAMES = new Set(['desktop.ini', 'thumbs.db', '.ds_store'])
+
+/**
+ * How many videos are probed at once.
+ *
+ * `inspectVideo` spawns ffprobe per file. Serially, a folder of thirty videos
+ * would hold the dialog for a minute; a handful at a time gets the same answer
+ * without turning the machine into a process launcher.
+ */
+const INSPECT_CONCURRENCY = 4
+
 /** Stored path for an upload: no double slash when the folder is the root. */
 function joinStoredPath(base, name) {
   const left = String(base || '').replace(/\/+$/, '')
   const right = String(name || '').replace(/^\/+/, '')
   return `${left}/${right}`.replace(/\/{2,}/g, '/') || '/'
+}
+
+/**
+ * The relative folder a file inside a dropped folder keeps on the server.
+ *
+ * Segments may not climb out of the destination: `..` and a separator would let
+ * a crafted name write somewhere the user never picked. Display-legal names
+ * (a colon from a Linux file, say) are kept as they are — the source file
+ * exists with that name, and the storage accepts it.
+ */
+function relativeDir(value) {
+  const parts = String(value || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+  for (const part of parts) {
+    if (part === '.' || part === '..' || part.includes('\u0000')) {
+      throw new Error(t('errors.uploadPathInvalid'))
+    }
+  }
+  return parts.join('/')
 }
 
 export class UploadQueue {
@@ -207,6 +252,8 @@ export class UploadQueue {
       mode: job.payloadPath ? 'chunk' : 'task',
       taskId: job.taskId || '',
       remoteName: job.remoteName || '',
+      /** Stored folder, so a resumed chunk lands back in the same tree. */
+      storedDir: job.storedDir || '',
       payloadPath: job.payloadPath || '',
       phase: job.phase,
       totalBytes: job.totalBytes,
@@ -310,6 +357,7 @@ export class UploadQueue {
       taskId: '',
       remoteName: entry.remoteName || entry.name || '',
       payloadPath: entry.payloadPath || '',
+      storedDir: entry.storedDir || '',
       status: 'running',
       phase: 'uploading',
       totalBytes: entry.totalBytes || 0,
@@ -340,7 +388,10 @@ export class UploadQueue {
    */
   async resumeChunk(job, client, { signal } = {}) {
     try {
-      await client.upload(joinStoredPath(job.dir, job.remoteName), job.payloadPath, {
+      // The stored folder is what the container was encrypted for; `job.dir` is
+      // the plain one and only a fallback for rows written before it was kept.
+      const remoteDir = job.storedDir || job.dir
+      await client.upload(joinStoredPath(remoteDir, job.remoteName), job.payloadPath, {
         signal,
         onProgress: (progress) => {
           if (!progress) return
@@ -469,6 +520,141 @@ export class UploadQueue {
   }
 
   /**
+   * Turn dropped paths into upload candidates.
+   *
+   * A drop hands the renderer `File` objects and nothing else, and a dropped
+   * folder arrives as a single bare path. Expanding it belongs here: the walk
+   * needs real stat calls, and keeping the shape means carrying a relative
+   * `dir` per file instead of flattening the tree into the destination.
+   *
+   * Symlinks and junctions are skipped, never followed — a link back into a
+   * parent would otherwise walk forever. A tree larger than the limits above is
+   * truncated — the walk stops there — and `truncated` tells the UI why.
+   *
+   * @param {string[]} paths
+   * @returns {Promise<{ files: object[], skipped: number, truncated: boolean, limit: number }>}
+   */
+  async prepare(paths = []) {
+    const found = { files: [], skipped: 0, truncated: false, limit: PREPARE_MAX_FILES }
+    const seen = new Set()
+
+    for (const value of Array.isArray(paths) ? paths : []) {
+      if (typeof value !== 'string' || !value) continue
+      // The cap is a stop sign, not a filter: once it is reached the rest of
+      // the drop is left alone, so a whole disk cannot be walked to count it.
+      if (found.truncated) break
+
+      let stat
+      try {
+        stat = await fsp.lstat(value)
+      } catch {
+        found.skipped += 1
+        continue
+      }
+
+      if (stat.isSymbolicLink()) {
+        found.skipped += 1
+        continue
+      }
+      if (stat.isFile()) {
+        if (!this.#rememberFile(found, { path: value, name: path.basename(value), size: stat.size, dir: '' })) {
+          break
+        }
+        continue
+      }
+      if (stat.isDirectory()) {
+        // The dropped folder keeps its own name: dragging a folder into the
+        // library should create that folder, not pour its contents loose.
+        await this.#walkFolder(value, [safeSegment(path.basename(value))], found, seen)
+        continue
+      }
+      found.skipped += 1
+    }
+
+    return found
+  }
+
+  /** Depth-first walk of one dropped folder, keeping its relative path. */
+  async #walkFolder(dir, segments, found, seen) {
+    if (found.truncated) return
+    if (segments.length > PREPARE_MAX_DEPTH) {
+      found.skipped += 1
+      return
+    }
+
+    // A junction is not always reported as a symlink; the real path is what
+    // keeps two names for one folder from being walked twice.
+    let real = ''
+    try {
+      real = await fsp.realpath(dir)
+    } catch {
+      found.skipped += 1
+      return
+    }
+    if (seen.has(real)) return
+    seen.add(real)
+
+    let entries = []
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true })
+    } catch {
+      found.skipped += 1
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        found.skipped += 1
+        continue
+      }
+      if (IGNORED_NAMES.has(entry.name.toLowerCase())) continue
+
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await this.#walkFolder(full, [...segments, safeSegment(entry.name)], found, seen)
+        continue
+      }
+      if (!entry.isFile()) {
+        found.skipped += 1
+        continue
+      }
+
+      let stat
+      try {
+        stat = await fsp.stat(full)
+      } catch {
+        found.skipped += 1
+        continue
+      }
+      if (
+        !this.#rememberFile(found, {
+          path: full,
+          name: entry.name,
+          size: stat.size,
+          dir: segments.join('/'),
+        })
+      ) {
+        return
+      }
+    }
+  }
+
+  /**
+   * Add one candidate unless the batch is at its cap.
+   *
+   * @returns {boolean} false once there is no room left, which stops the walk.
+   */
+  #rememberFile(found, file) {
+    if (found.files.length >= PREPARE_MAX_FILES) {
+      found.truncated = true
+      return false
+    }
+    found.files.push(file)
+    return true
+  }
+
+  /**
    * Queue a batch for one folder.
    *
    * `transcode` is the answer the user gave when the pre-upload check found a
@@ -482,7 +668,7 @@ export class UploadQueue {
    * rule applies here too — video only, because a still image is its own
    * preview and a cover would only replace it with another picture.
    *
-   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string } | string)[], encrypt?: boolean, transcode?: 'auto'|'off'|null, verdicts?: Record<string, object>, covers?: Record<string, string> }} input
+   * @param {{ sessionId: string, path?: string, files?: ({ path: string, name?: string, dir?: string } | string)[], encrypt?: boolean, transcode?: 'auto'|'off'|null, verdicts?: Record<string, object>, covers?: Record<string, string> }} input
    */
   add({
     sessionId,
@@ -518,11 +704,19 @@ export class UploadQueue {
       throw new Error(t('errors.profileNoMediaPasswordUpload'))
     }
 
-    const created = list.map((file) => {
+    // Resolve every relative folder before any job exists: a bad path has to
+    // fail the whole batch, not leave half of it queued with no pump running.
+    const entries = list.map((file) => ({ file, dirRel: relativeDir(file.dir) }))
+
+    const created = entries.map(({ file, dirRel }) => {
+      // A file that came out of a dropped folder keeps that folder's shape on
+      // the server; a single file has no relative part.
       const job = {
         id: crypto.randomBytes(6).toString('hex'),
         sessionId,
-        dir: plainPath,
+        dir: dirRel ? joinStoredPath(plainPath, dirRel) : plainPath,
+        /** Path inside the destination, '' for a file dropped on its own. */
+        dirRel,
         name: file.name || path.basename(file.path),
         srcPath: file.path,
         encrypt: !!encrypt,
@@ -546,6 +740,8 @@ export class UploadQueue {
         /** Chunked uploads: the name on the server and the kept container. */
         remoteName: '',
         payloadPath: '',
+        /** Where the bytes land, resolved once the remote folders exist. */
+        storedDir: '',
         status: 'queued',
         phase: 'encrypting',
         totalBytes: 0, // source file size
@@ -580,54 +776,94 @@ export class UploadQueue {
    * offering a transcode that would also fail.
    *
    * @param {(string|{path: string})[]} files
-   * @returns {Promise<{ checked: number, blocked: object[], videos: string[] }>}
+   * @param {{ onProgress?: (progress: { done: number, total: number }) => void, signal?: AbortSignal }} [options]
+   * @returns {Promise<{ checked: number, blocked: object[], videos: string[], verdicts: Record<string, object>, cancelled: boolean }>}
    */
-  async inspect(files = []) {
+  async inspect(files = [], { onProgress = null, signal = null } = {}) {
     const paths = (Array.isArray(files) ? files : [])
       .map((file) => (typeof file === 'string' ? file : file?.path))
       .filter(Boolean)
 
-    const blocked = []
     /** Every video in the batch, so the dialog knows which rows can carry a cover. */
-    const videos = []
+    const videos = paths.filter((filePath) => isVideoFile(filePath))
+    const blocked = new Array(videos.length).fill(null)
+    /**
+     * What was measured, keyed by path, so the queue does not probe again.
+     *
+     * A streamable file only needs the one flag; the full verdict is kept for
+     * the ones that will be re-encoded, because that is what the transcoder
+     * needs to decide what to do with them.
+     */
+    const verdicts = {}
     let checked = 0
-    for (const filePath of paths) {
-      if (!isVideoFile(filePath)) continue
-      videos.push(filePath)
-      let verdict
-      try {
-        verdict = await inspectVideo(filePath)
-      } catch {
-        // A missing ffprobe is an install problem, not a property of the file:
-        // the upload still works, it just cannot be checked or transcoded.
-        continue
+    let done = 0
+    let cursor = 0
+
+    /**
+     * A handful of probes in flight, results written back by index so the list
+     * keeps the batch order. `signal` is checked between files rather than
+     * inside one: ffprobe owns its own timeout, and a skip only has to stop the
+     * queue behind it.
+     */
+    const worker = async () => {
+      for (;;) {
+        if (signal?.aborted) return
+        const index = cursor
+        cursor += 1
+        if (index >= videos.length) return
+
+        const filePath = videos[index]
+        let verdict
+        try {
+          verdict = await inspectVideo(filePath)
+        } catch {
+          // A missing ffprobe is an install problem, not a property of the file:
+          // the upload still works, it just cannot be checked or transcoded.
+          done += 1
+          onProgress?.({ done, total: videos.length })
+          continue
+        }
+        checked += 1
+        verdicts[filePath] = verdict.streamable ? { streamable: true } : verdict
+        if (!verdict.streamable) {
+          blocked[index] = {
+            path: filePath,
+            name: path.basename(filePath),
+            reason: verdict.reason,
+            /** `'fatal'` will not play; `'degraded'` plays but seeks slowly. */
+            severity: verdict.severity,
+            container: verdict.container,
+            videoCodec: verdict.videoCodec,
+            audioCodec: verdict.audioCodec,
+            /** Measured keyframe interval, so the dialog can say how far apart. */
+            gopSec: verdict.gopSec || 0,
+            gopKnown: !!verdict.gopKnown,
+            faststart: verdict.faststart,
+            fragmented: !!verdict.fragmented,
+            sizeBytes: verdict.sizeBytes,
+            durationSec: verdict.durationSec,
+            width: verdict.width || 0,
+            height: verdict.height || 0,
+            /** Whether a transcode could actually fix this one. */
+            fixable: verdict.reason !== 'unreadable' && verdict.reason !== 'no-video',
+            verdict,
+          }
+        }
+        done += 1
+        onProgress?.({ done, total: videos.length })
       }
-      checked += 1
-      if (verdict.streamable) continue
-      blocked.push({
-        path: filePath,
-        name: path.basename(filePath),
-        reason: verdict.reason,
-        /** `'fatal'` will not play; `'degraded'` plays but seeks slowly. */
-        severity: verdict.severity,
-        container: verdict.container,
-        videoCodec: verdict.videoCodec,
-        audioCodec: verdict.audioCodec,
-        /** Measured keyframe interval, so the dialog can say how far apart. */
-        gopSec: verdict.gopSec || 0,
-        gopKnown: !!verdict.gopKnown,
-        faststart: verdict.faststart,
-        fragmented: !!verdict.fragmented,
-        sizeBytes: verdict.sizeBytes,
-        durationSec: verdict.durationSec,
-        width: verdict.width || 0,
-        height: verdict.height || 0,
-        /** Whether a transcode could actually fix this one. */
-        fixable: verdict.reason !== 'unreadable' && verdict.reason !== 'no-video',
-        verdict,
-      })
     }
-    return { checked, blocked, videos }
+
+    const workers = Math.min(INSPECT_CONCURRENCY, videos.length)
+    await Promise.all(Array.from({ length: workers }, worker))
+
+    return {
+      checked,
+      blocked: blocked.filter(Boolean),
+      videos,
+      verdicts,
+      cancelled: !!signal?.aborted,
+    }
   }
 
   #pump() {
@@ -664,6 +900,18 @@ export class UploadQueue {
       if (!stat.isFile()) throw new Error(t('errors.notAFile'))
       job.totalBytes = stat.size
       job.uploadBytes = stat.size
+
+      // A file that came out of a dropped folder keeps its folder on the
+      // server, and the chain has to exist before anything is written into it.
+      // Done before transcoding, so a folder the server refuses fails the job
+      // before an expensive re-encode.
+      if (job.dirRel) {
+        job.storedDir = await this.cloud.ensureUploadDir(job.sessionId, job.dir, {
+          encrypt: job.encrypt,
+        })
+      } else {
+        job.storedDir = target.dir
+      }
 
       // Transcode first, so everything downstream (preview, encryption, the
       // bytes on the wire) works on the streamable file. The verdict was taken
@@ -788,7 +1036,7 @@ export class UploadQueue {
       // that makes a crash survivable, for the rest it says "not delivered yet".
       this.#track(job)
 
-      await target.client.upload(joinStoredPath(target.dir, uploadName), sourcePath, {
+      await target.client.upload(joinStoredPath(job.storedDir || target.dir, uploadName), sourcePath, {
         signal: controller.signal,
         onProgress: (progress) => {
           if (!progress) return

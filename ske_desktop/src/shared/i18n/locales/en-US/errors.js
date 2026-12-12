@@ -62,6 +62,7 @@ export default {
   jobNotScanned: 'That job is still scanning',
   coverFileUnknown: 'That file is not part of this job',
   coverVideoOnly: 'Only video can carry a cover',
+  uploadPathInvalid: 'Invalid upload path',
   startJobFailed: 'Could not start encrypting',
   cleanFailed: 'Could not clean up',
   deleteFileFailed: 'Could not delete the file',

@@ -229,10 +229,18 @@ contextBridge.exposeInMainWorld('ske', {
    */
   uploads: {
     list: () => invoke('uploads:list'),
-    /** Dropped paths → `{ path, name, size }`, folders filtered out in main. */
+    /** Dropped paths → `{ files, skipped, truncated }`, folders expanded in main. */
     prepare: (paths) => invoke('uploads:prepare', paths),
     /** Videos that cannot stream as-is, so the dialog can offer a transcode. */
     inspect: (payload) => invoke('uploads:inspect', payload),
+    /** Stop a batch probe the dialog no longer waits on. */
+    cancelInspect: (id) => invoke('uploads:inspectCancel', id),
+    /** `{ id, done, total }` while a batch is being probed. */
+    onInspectProgress: (callback) => {
+      const handler = (_event, progress) => callback(progress)
+      ipcRenderer.on('uploads:inspectProgress', handler)
+      return () => ipcRenderer.removeListener('uploads:inspectProgress', handler)
+    },
     add: (payload) => invoke('uploads:add', payload),
     cancel: (id) => invoke('uploads:cancel', id),
     clear: () => invoke('uploads:clear'),

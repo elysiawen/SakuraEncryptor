@@ -195,6 +195,9 @@ export class CloudService {
       plainSizes: new Map(),
       // Folders whose last listing predates a write made through this app.
       staleDirs: new Set(),
+      // Folders a folder upload is creating right now, keyed by plain path, so
+      // two workers cannot race for the same `mkdir`.
+      dirLocks: new Map(),
       createdAt: Date.now(),
     }
 
@@ -389,6 +392,92 @@ export class CloudService {
       // Which profile the server-side task belongs to: after a restart the
       // session is gone, and only the profile can log back in to claim it.
       profileId: session.profileId,
+    }
+  }
+
+  /**
+   * Make sure every folder leading to `plainPath` exists; create the missing
+   * ones. Returns the stored path.
+   *
+   * A folder upload keeps the tree's shape, and neither upload endpoint creates
+   * parent folders: each level has to be made first. An existing level is
+   * adopted as it is — its stored name may be a plain one written by another
+   * client — and the result goes into the index, so the second file in the same
+   * folder costs no request.
+   *
+   * `encrypt` mirrors the upload switch: containers get encrypted folder names,
+   * a plain upload keeps them readable.
+   */
+  async ensureUploadDir(sessionId, plainPath = '/', { encrypt = true } = {}) {
+    const session = this.get(sessionId)
+    const key = `${plainPath}\u0000${encrypt ? 'enc' : 'plain'}`
+    const locks = session.dirLocks
+
+    // Two workers can reach the same new folder at once; the server refuses the
+    // second `mkdir`, so they take turns instead of racing for the error.
+    const previous = locks.get(key) || Promise.resolve()
+    const run = previous.catch(() => {}).then(async () => {
+      try {
+        return await this.#ensureUploadChain(session, plainPath, encrypt)
+      } catch (err) {
+        // The index can outlive the folder it points at: a rename made by
+        // another client leaves a stored path that no longer exists. Drop the
+        // chain and try once more, exactly like `storedDirOf`.
+        if (!isMissing(err)) throw err
+        this.#forgetChain(session, plainPath)
+        return await this.#ensureUploadChain(session, plainPath, encrypt)
+      }
+    })
+    locks.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (locks.get(key) === run) locks.delete(key)
+    }
+  }
+
+  async #ensureUploadChain(session, plainPath, encrypt) {
+    let stored = session.basePath
+    let plain = ''
+
+    for (const part of splitPath(plainPath)) {
+      plain += `/${part}`
+      const cached = session.pathIndex.get(plain)
+      if (cached) {
+        stored = cached
+        continue
+      }
+
+      const entries = await session.client.list(stored)
+      const hit = entries.find(
+        (entry) => entry.is_dir && entryNameMatches(String(entry.name || ''), part, session.nameKey),
+      )
+      if (hit) {
+        stored = joinPath(stored, String(hit.name))
+        session.pathIndex.set(plain, stored)
+        continue
+      }
+
+      const wanted = encrypt ? encryptName(part, session.nameKey) : part
+      stored = await this.#createStoredDir(session, stored, wanted)
+      session.pathIndex.set(plain, stored)
+      session.staleDirs?.add(plainDir(plain))
+    }
+
+    return stored
+  }
+
+  /** `mkdir`, tolerating a folder that appeared between the listing and now. */
+  async #createStoredDir(session, parent, name) {
+    const target = joinPath(parent, name)
+    try {
+      await session.client.mkdir(target)
+      return target
+    } catch (err) {
+      const entries = await session.client.list(parent).catch(() => [])
+      const hit = entries.find((entry) => entry.is_dir && String(entry.name || '') === name)
+      if (hit) return joinPath(parent, String(hit.name))
+      throw err
     }
   }
 

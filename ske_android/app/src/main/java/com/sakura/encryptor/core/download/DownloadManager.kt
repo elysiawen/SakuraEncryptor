@@ -63,12 +63,21 @@ class DownloadManager(
     fun observeTasks(): Flow<List<DownloadTaskEntity>> = database.downloadDao().observeAll()
 
     /** Register a new queued task and return its id. */
-    suspend fun enqueue(entry: DecryptedEntry, remotePath: String): String {
+    suspend fun enqueue(
+        entry: DecryptedEntry,
+        remotePath: String,
+        /**
+         * Where the decrypted file goes inside the download folder. A plain
+         * file uses its own name; a file pulled out of a folder download
+         * carries the folder path, e.g. `holiday/day1/a.jpg`.
+         */
+        relativeName: String = entry.displayName,
+    ): String {
         val id = UUID.randomUUID().toString()
         database.downloadDao().upsert(
             DownloadTaskEntity(
                 id = id,
-                displayName = entry.displayName,
+                displayName = relativeName,
                 remotePath = remotePath,
                 server = repository.server,
                 totalBytes = entry.size,
@@ -207,22 +216,37 @@ class DownloadManager(
      * download falls back to the app-private folder instead of failing outright,
      * which is also where every pre-Q device without the grant ends up.
      */
-    private fun storeDecrypted(displayName: String, source: File): String {
-        val safeName = displayName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "download" }
+    private fun storeDecrypted(relativeName: String, source: File): String {
+        // A folder download carries its path in the task's display name; split
+        // it back out so the decrypted files land in matching sub-folders
+        // instead of one flat pile. Each segment is sanitised on its own, and
+        // traversal markers are dropped so nothing can escape the download dir.
+        val segments = relativeName
+            .split('/', '\\')
+            .map { it.replace(Regex("[:*?\"<>|]"), "_").trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .ifEmpty { listOf("download") }
+        val name = segments.last()
+        val dirs = segments.dropLast(1)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return storeViaMediaStore(safeName, source)
+            return storeViaMediaStore(dirs, name, source)
         }
         return if (hasLegacyWritePermission()) {
-            storeInPublicFolderLegacy(safeName, source)
+            storeInPublicFolderLegacy(dirs, name, source)
         } else {
-            storePrivately(safeName, source)
+            storePrivately(dirs, name, source)
         }
     }
 
     /** MediaStore path: the provider owns the file, so no permission is needed. */
-    private fun storeViaMediaStore(name: String, source: File): String {
+    private fun storeViaMediaStore(dirs: List<String>, name: String, source: File): String {
         val resolver = context.contentResolver
-        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_DIR/"
+        val relativePath = buildString {
+            append(Environment.DIRECTORY_DOWNLOADS).append('/')
+            append(PUBLIC_DIR).append('/')
+            dirs.forEach { append(it).append('/') }
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueDisplayName(resolver, relativePath, name))
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
@@ -250,11 +274,12 @@ class DownloadManager(
     }
 
     /** Pre-Q path: a plain file write into the shared Downloads folder. */
-    private fun storeInPublicFolderLegacy(name: String, source: File): String {
-        val dir = File(
+    private fun storeInPublicFolderLegacy(dirs: List<String>, name: String, source: File): String {
+        val base = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             PUBLIC_DIR,
         )
+        val dir = if (dirs.isEmpty()) base else File(base, dirs.joinToString(File.separator))
         if (!dir.isDirectory && !dir.mkdirs()) {
             throw IOException(t(R.string.download_cannot_create_folder, dir.absolutePath))
         }
@@ -263,8 +288,10 @@ class DownloadManager(
         return target.absolutePath
     }
 
-    private fun storePrivately(name: String, source: File): String {
-        val target = File(privateOutputDirectory(), name)
+    private fun storePrivately(dirs: List<String>, name: String, source: File): String {
+        val base = privateOutputDirectory()
+        val dir = if (dirs.isEmpty()) base else File(base, dirs.joinToString(File.separator)).apply { mkdirs() }
+        val target = File(dir, name)
         source.copyTo(target, overwrite = true)
         return target.absolutePath
     }

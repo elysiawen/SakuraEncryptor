@@ -28,9 +28,10 @@ export default {
   mkdirDesc: '名称会被加密成 token 存进云端目录树；取消勾选则使用明文名称。',
 
   dropTitle: '松开以上传到「{path}」',
-  dropHint: '确认后按你的设置加密上传',
-  dragNoFiles: '拖入的内容里没有可上传的文件（文件夹不会被展开）',
-  ignoredFolders: '已忽略 {count} 个文件夹',
+  dropHint: '文件夹会保留原有目录结构，确认后按你的设置加密上传',
+  dragNoFiles: '拖入的内容里没有可上传的文件',
+  dropSkipped: '已跳过 {count} 个无法读取或不受支持的项目',
+  dropTruncated: '文件太多，只保留了前 {max} 个，其余未加入',
   pickFailed: '无法打开文件选择器',
   uploadQueued: '已加入上传队列：{count} 个文件',
   uploadFailed: '{count} 个文件上传失败：{error}',
@@ -44,9 +45,13 @@ export default {
   uploadPlainHint: '关闭后上传原始文件，云端目录里会存明文。',
   uploadAdding: '加入中…',
   uploadCount: '上传 {count} 个文件',
+  uploadMoreFiles: '还有 {count} 个文件未列出',
+  uploadMoreBlocked: '还有 {count} 个视频未列出',
 
   /** The streaming check that runs before a video is uploaded. */
   streamChecking: '正在检查这些视频能否直接在线播放…',
+  streamCheckingProgress: '正在检查视频 {done}/{total}…',
+  streamSkipCheck: '跳过检查',
   streamTitle: '{count} 个视频不能直接在线播放',
   streamSummaryFatal: '这些文件在播放页会黑屏或没有声音。',
   streamSummaryDegraded: '这些文件能播放，但拖动进度条会很慢。',

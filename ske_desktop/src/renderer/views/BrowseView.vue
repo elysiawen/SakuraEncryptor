@@ -1013,6 +1013,10 @@ function onDragLeave() {
 /**
  * Dropped files go through the same confirmation as the picker: the drop
  * decides *what*, the dialog still decides *how* (encrypt or not).
+ *
+ * A dropped folder is expanded in main into one candidate per file, each
+ * carrying the relative folder it keeps on the server — so the tree arrives
+ * with the same shape it left with.
  */
 async function onDrop(event) {
   dragDepth.value = 0
@@ -1027,7 +1031,7 @@ async function onDrop(event) {
   if (!paths.length) return
 
   try {
-    const files = await prepareUploads(paths)
+    const { files, skipped, truncated, limit } = await prepareUploads(paths)
     if (!files.length) {
       toast(t('browse.dragNoFiles'), 'error')
       return
@@ -1037,9 +1041,8 @@ async function onDrop(event) {
     upload.error = ''
     upload.show = true
 
-    if (files.length < paths.length) {
-      toast(t('browse.ignoredFolders', { count: paths.length - files.length }), 'error')
-    }
+    if (skipped) toast(t('browse.dropSkipped', { count: skipped }), 'error')
+    if (truncated) toast(t('browse.dropTruncated', { max: limit }), 'error')
   } catch (err) {
     toast(err.message, 'error')
   }

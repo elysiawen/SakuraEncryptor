@@ -62,6 +62,7 @@ export default {
   jobNotScanned: '任务还在扫描，请稍后再试',
   coverFileUnknown: '这个文件不在任务里',
   coverVideoOnly: '只有视频能设置封面',
+  uploadPathInvalid: '上传路径不合法',
   startJobFailed: '无法开始加密',
   cleanFailed: '清理失败',
   deleteFileFailed: '无法删除文件',

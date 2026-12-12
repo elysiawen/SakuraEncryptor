@@ -30,7 +30,16 @@
          files that all play fine should not grow a section nobody needs. -->
     <section v-if="checking" class="stream checking">
       <span class="spinner" aria-hidden="true"></span>
-      <span>{{ $t('browse.streamChecking') }}</span>
+      <span>
+        {{
+          progress.total
+            ? $t('browse.streamCheckingProgress', progress)
+            : $t('browse.streamChecking')
+        }}
+      </span>
+      <button class="link skip" type="button" @click="skipCheck">
+        {{ $t('browse.streamSkipCheck') }}
+      </button>
     </section>
 
     <section v-else-if="blocked.length" class="stream warn">
@@ -38,13 +47,16 @@
       <p class="hint">{{ streamSummary }}</p>
 
       <div class="blocked">
-        <div v-for="item in blocked" :key="item.path" class="blocked-item">
+        <div v-for="item in shownBlocked" :key="item.path" class="blocked-item">
           <span class="name" :title="item.name">{{ item.name }}</span>
           <span class="reason" :class="{ degraded: item.severity === 'degraded' }">
             {{ reasonLabel(item) }}
           </span>
         </div>
       </div>
+      <p v-if="hiddenBlocked" class="hint">
+        {{ $t('browse.uploadMoreBlocked', { count: hiddenBlocked }) }}
+      </p>
 
       <label v-if="fixableCount" class="dlg-check">
         <input v-model="transcode" type="checkbox" />
@@ -63,9 +75,9 @@
     </section>
 
     <div class="files">
-      <div v-for="file in files" :key="file.path" class="file">
+      <div v-for="file in shownFiles" :key="file.path" class="file">
         <div class="file-row">
-          <span class="name" :title="file.name">{{ file.name }}</span>
+          <span class="name" :title="fileLabel(file)">{{ fileLabel(file) }}</span>
           <span class="size mono">{{ formatSize(file.size) }}</span>
         </div>
         <!-- Only videos: a still image is its own preview, and a cover would
@@ -84,6 +96,9 @@
         </div>
       </div>
     </div>
+    <p v-if="hiddenFiles" class="hint">
+      {{ $t('browse.uploadMoreFiles', { count: hiddenFiles }) }}
+    </p>
 
     <template #footer>
       <button class="ghost" type="button" :disabled="busy" @click="cancel">
@@ -97,10 +112,15 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
 import { formatSize } from '../state/cloud.js'
+import { cancelUploadInspect, onUploadInspectProgress } from '../state/uploads.js'
 import { t } from '../i18n.js'
+
+/** A folder can hold thousands of files; the dialog lists a readable slice. */
+const MAX_LISTED_FILES = 200
+const MAX_LISTED_BLOCKED = 100
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -121,6 +141,25 @@ const blocked = ref([])
 const videos = ref([])
 /** Source path → chosen cover image, for the videos the user picked one for. */
 const covers = ref({})
+/** Probe progress; `total` stays 0 until the first file finishes. */
+const progress = ref({ done: 0, total: 0 })
+/** Verdicts the probe already produced, so the queue does not probe again. */
+const verdicts = ref({})
+/** Request id of the running probe, so its progress events are recognised. */
+const inspectId = ref('')
+/** Set when the user chose to skip the check: its result must not come back. */
+const skippedCheck = ref(false)
+let stopProgress = null
+
+const shownFiles = computed(() => props.files.slice(0, MAX_LISTED_FILES))
+const hiddenFiles = computed(() => Math.max(0, props.files.length - shownFiles.value.length))
+const shownBlocked = computed(() => blocked.value.slice(0, MAX_LISTED_BLOCKED))
+const hiddenBlocked = computed(() => Math.max(0, blocked.value.length - shownBlocked.value.length))
+
+/** What the row says: a folder upload keeps its relative directory visible. */
+function fileLabel(file) {
+  return file.dir ? `${file.dir}/${file.name}` : file.name
+}
 
 /**
  * A batch made only of `.ske` files is already a container: encrypting it
@@ -184,23 +223,46 @@ function reasonLabel(item) {
 /**
  * Probe the batch whenever the dialog opens.
  *
- * The probe is a subprocess per video, so it runs once per open rather than on
- * every keystroke; `files` changing while the dialog is up is a new batch and
- * therefore worth re-checking.
+ * The probe is a subprocess per video and a dropped folder can carry many, so
+ * it reports progress and stays cancellable. `files` changing while the dialog
+ * is up is a new batch and therefore worth re-checking.
  */
 async function runCheck() {
   if (!props.visible || !props.files.length) return
   if (!window.ske?.uploads?.inspect) return
 
+  // A second batch must not leave the previous probe running behind it.
+  cancelUploadInspect(inspectId.value)
+
+  const id = `upload-check-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  inspectId.value = id
+  progress.value = { done: 0, total: 0 }
+  skippedCheck.value = false
+  verdicts.value = {}
   checking.value = true
   blocked.value = []
   videos.value = []
   transcode.value = false
+
+  stopProgress?.()
+  stopProgress = onUploadInspectProgress((entry) => {
+    if (entry?.id !== id) return
+    progress.value = { done: Number(entry.done) || 0, total: Number(entry.total) || 0 }
+  })
+
   try {
-    const res = await window.ske.uploads.inspect({ files: props.files.map((f) => f.path) })
-    if (res?.ok && Array.isArray(res.blocked)) {
+    const res = await window.ske.uploads.inspect({ files: props.files.map((f) => f.path), id })
+    // A newer batch has taken over the dialog while this one was running: its
+    // answer describes files that are no longer in the batch.
+    if (inspectId.value !== id) return
+    // The video list is what offers a cover per file, so it is kept even when
+    // the user skipped the check: only the verdicts are thrown away.
+    if (res?.ok && Array.isArray(res.videos)) videos.value = res.videos
+    if (!skippedCheck.value && res?.ok && Array.isArray(res.blocked)) {
       blocked.value = res.blocked
-      videos.value = Array.isArray(res.videos) ? res.videos : []
+      // Hand the measurements back to the queue: probing is a subprocess per
+      // file, and nothing would have changed since the dialog opened.
+      if (res.verdicts && typeof res.verdicts === 'object') verdicts.value = res.verdicts
       // Default the box on only for files that will not play at all. A file
       // that merely seeks slowly still plays, so re-encoding it should be the
       // user's explicit choice, not something they have to notice and undo.
@@ -211,8 +273,37 @@ async function runCheck() {
   } catch {
     // A failed probe must not block the upload; the files simply go as they are.
   } finally {
+    // `stopProgress` and `checking` belong to the *current* run: a cancelled
+    // one finishing late must not stop the listener or the spinner of its
+    // replacement.
+    if (inspectId.value !== id) return
+    inspectId.value = ''
+    stopProgress?.()
+    stopProgress = null
     checking.value = false
   }
+}
+
+/** Stop waiting for the probe; the batch uploads with no verdict attached. */
+function skipCheck() {
+  if (!checking.value) return
+  skippedCheck.value = true
+  checking.value = false
+  blocked.value = []
+  verdicts.value = {}
+  transcode.value = false
+  cancelUploadInspect(inspectId.value)
+}
+
+/** Start the probe once per flush: opening a batch sets both `visible` and `files`. */
+let checkQueued = false
+function scheduleCheck() {
+  if (checkQueued) return
+  checkQueued = true
+  queueMicrotask(() => {
+    checkQueued = false
+    runCheck()
+  })
 }
 
 // Each batch starts from the safe choice, even if the last one was turned off.
@@ -222,8 +313,13 @@ watch(
     if (visible) {
       encrypt.value = !allEncrypted.value
       covers.value = {}
-      runCheck()
+      scheduleCheck()
+      return
     }
+    // Closing the dialog must not leave a folder-wide probe running behind it.
+    cancelUploadInspect(inspectId.value)
+    stopProgress?.()
+    stopProgress = null
   },
 )
 
@@ -233,7 +329,7 @@ watch(
     // A new batch replaces the old one: a cover picked for a file that is no
     // longer in it would be rejected by the queue as unknown.
     covers.value = {}
-    if (props.visible) runCheck()
+    if (props.visible) scheduleCheck()
   },
 )
 
@@ -259,13 +355,28 @@ function submit() {
   if (props.busy || !props.files.length || checking.value) return
   emit('submit', {
     encrypt: encrypt.value,
-    // `null` means the question never came up: the queue then uploads as-is.
-    transcode: blocked.value.length ? (transcode.value ? 'auto' : 'off') : null,
-    verdicts: Object.fromEntries(blocked.value.map((item) => [item.path, item.verdict])),
+    // `null` means the question never came up: the queue then uploads as-is but
+    // still probes. A skipped check says `'off'` outright, so the queue does not
+    // start the same per-file probes the user just declined.
+    transcode: skippedCheck.value
+      ? 'off'
+      : blocked.value.length
+        ? (transcode.value ? 'auto' : 'off')
+        : null,
+    // Measurements already taken, so the queue does not spawn ffprobe again.
+    verdicts: skippedCheck.value ? {} : { ...verdicts.value },
     // Only when encrypting: a plain upload writes no container to put it in.
     covers: encrypt.value ? { ...covers.value } : null,
   })
 }
+
+// The dialog can be torn down while a probe is still running (closing the
+// window, navigating away); neither the listener nor the probe should outlive it.
+onBeforeUnmount(() => {
+  stopProgress?.()
+  stopProgress = null
+  cancelUploadInspect(inspectId.value)
+})
 </script>
 
 <style scoped>
@@ -306,6 +417,11 @@ function submit() {
   flex-direction: row;
   align-items: center;
   color: var(--muted);
+}
+
+.stream.checking .skip {
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .spinner {
