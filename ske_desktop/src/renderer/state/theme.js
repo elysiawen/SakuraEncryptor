@@ -7,7 +7,7 @@
  *
  * `localStorage` is the fast path: it paints the correct colour before the first
  * IPC round-trip, so there is no dark flash on a light-themed start. The
- * authoritative copy still lives in settings.json.
+ * authoritative copy still lives in the stored settings.
  */
 import { patchSettings, session } from './session.js'
 

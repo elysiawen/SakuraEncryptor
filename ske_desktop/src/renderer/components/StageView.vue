@@ -211,6 +211,14 @@ import { session, toast } from '../state/session.js'
 import { copyText } from '../utils/clipboard.js'
 import { t } from '../i18n.js'
 
+/**
+ * The file to show. The ordinary stage window omits it and is handed its
+ * payload by the main process; the opener window already has it from unlocking.
+ */
+const props = defineProps({
+  payload: { type: Object, default: null },
+})
+
 const total = computed(() => player.playlist.length)
 const listOpen = ref(false)
 const maximized = ref(false)
@@ -418,9 +426,13 @@ function onKeydown(event) {
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
 
-  const res = await window.ske.player.payload()
-  if (res?.ok && res.payload) await load(res.payload)
-  else localError.value = res?.error || t('errors.playerItemMissing')
+  if (props.payload?.item) {
+    await load(props.payload)
+  } else {
+    const res = await window.ske.player.payload()
+    if (res?.ok && res.payload) await load(res.payload)
+    else localError.value = res?.error || t('errors.playerItemMissing')
+  }
 
   // Reusing the open window: a later pick in the library arrives as an event
   // instead of another window stacking up.

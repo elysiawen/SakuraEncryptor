@@ -1,10 +1,15 @@
 <template>
   <div class="local">
-    <!-- Locked: the local password is independent of every cloud profile. -->
-    <div v-if="!local.unlocked" class="gate">
+    <!-- Locked: each local folder has its own password, like a cloud profile. -->
+    <div v-if="!local.unlocked && local.libraries.length" class="gate">
       <form class="gate-card" @submit.prevent="unlock">
         <h2>{{ $t('local.unlockTitle') }}</h2>
         <p>{{ $t('local.unlockDesc') }}</p>
+        <select class="gate-lib" :value="local.activeId" @change="switchLibrary">
+          <option v-for="lib in local.libraries" :key="lib.id" :value="lib.id">
+            {{ lib.name }}
+          </option>
+        </select>
         <input
           v-model="password"
           type="password"
@@ -14,6 +19,9 @@
         />
         <button class="primary" type="submit" :disabled="busy || !password">
           {{ busy ? $t('local.verifying') : $t('local.unlock') }}
+        </button>
+        <button class="ghost" type="button" :disabled="busy" @click="$router.push('/profiles?tab=local')">
+          {{ $t('local.manageConfigs') }}
         </button>
       </form>
     </div>
@@ -36,6 +44,19 @@
         <span v-else class="muted">{{ $t('local.noRoot') }}</span>
 
         <div class="tools">
+          <!-- One config per folder, each with its own password; this picks
+               which one the breadcrumbs below are relative to. -->
+          <select
+            v-if="local.libraries.length"
+            class="root-select"
+            :value="local.activeId"
+            :title="local.root"
+            @change="switchLibrary"
+          >
+            <option v-for="lib in local.libraries" :key="lib.id" :value="lib.id">
+              {{ lib.name }}
+            </option>
+          </select>
           <button
             class="ghost sm"
             type="button"
@@ -45,11 +66,17 @@
           >
             {{ selectMode ? $t('common.done') : $t('files.selectMode') }}
           </button>
-          <button class="ghost sm" type="button" @click="pick">{{ $t('local.pickDir') }}</button>
           <button class="ghost sm" type="button" :disabled="!local.root" @click="loadLocal(local.path)">
             {{ $t('files.refresh') }}
           </button>
-          <button class="ghost sm" type="button" @click="lock">{{ $t('local.lock') }}</button>
+          <!-- Nothing to lock without a config, so the button only appears once
+               one exists. -->
+          <button v-if="local.libraries.length" class="ghost sm" type="button" @click="lock">
+            {{ $t('local.lock') }}
+          </button>
+          <button class="ghost sm" type="button" @click="$router.push('/profiles?tab=local')">
+            {{ $t('local.manageConfigs') }}
+          </button>
         </div>
       </div>
 
@@ -91,7 +118,7 @@
           :title="$t('local.emptyRootTitle')"
           :description="$t('local.emptyRootDesc')"
           :action-text="$t('local.emptyRootAction')"
-          @action="pick"
+          @action="$router.push('/profiles?tab=local')"
         />
 
         <div v-else-if="local.loading && !local.entries.length" class="centre"><span class="spinner" /></div>
@@ -196,7 +223,6 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import MetadataDialog from '../components/MetadataDialog.vue'
@@ -212,62 +238,46 @@ import {
 } from '../state/media-link.js'
 import { toast } from '../state/session.js'
 import {
-  chooseRoot,
   formatSize,
   loadLocal,
   local,
   localCrumbs,
   lockLocal,
   makeFolder,
+  playLocalEntry,
   refreshLocalStatus,
   removeEntries,
   renameEntry,
-  setLocalRoot,
+  selectLocalLibrary,
   unlockLocal,
 } from '../state/local.js'
-import { playEntry } from '../state/player.js'
-import { enqueueDownload } from '../state/downloads.js'
+import { enqueueDownload, enqueueFolderDownload } from '../state/downloads.js'
 import { t } from '../i18n.js'
 
-const route = useRoute()
-const router = useRouter()
 const password = ref('')
 const busy = ref(false)
-/** Guards the association hand-off so unlock + watch cannot play twice. */
-let openedFromQuery = false
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('focus', syncOnFocus)
   await refreshLocalStatus()
-  await openFromQuery()
 })
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('focus', syncOnFocus)
+})
 
-// A `.ske` opened from the OS may arrive before the library is unlocked; the
-// pending file must wait for the user rather than being dropped.
-watch(() => local.unlocked, openFromQuery)
-
-async function openFromQuery() {
-  if (openedFromQuery) return
-
-  const root = String(route.query.root || '')
-  const file = String(route.query.file || '')
-  if (!root || !file || !local.unlocked) return
-
-  openedFromQuery = true
-  try {
-    if (local.root !== root) await setLocalRoot(root)
-    else await loadLocal('/')
-
-    const entry = local.entries.find((item) => !item.isDir && item.name === file)
-    if (entry) await activate(entry)
-    else toast(t('local.notFound', { file }), 'error')
-  } catch (err) {
-    toast(err.message, 'error')
-  } finally {
-    router.replace({ path: '/local' })
-  }
+/**
+ * The opener window can switch the library behind this page's back: opening a
+ * `.ske` from Explorer activates its folder in main. Re-reading on focus keeps
+ * the listing and the active config from drifting apart.
+ */
+async function syncOnFocus() {
+  const before = `${local.activeId}|${local.root}`
+  await refreshLocalStatus()
+  if (`${local.activeId}|${local.root}` === before) return
+  if (local.unlocked && local.root) await loadLocal('/')
 }
 
 async function unlock() {
@@ -283,13 +293,14 @@ async function unlock() {
   }
 }
 
-async function pick() {
+// Configs are edited on the profiles page; this picker only switches between
+// them, since a remembered password opens the folder straight away.
+async function switchLibrary(event) {
+  const id = event.target.value
+  if (!id || id === local.activeId) return
   try {
-    if (!local.unlocked) {
-      toast(t('local.needUnlock'), 'error')
-      return
-    }
-    await chooseRoot()
+    await selectLocalLibrary(id)
+    password.value = ''
   } catch (err) {
     toast(err.message, 'error')
   }
@@ -415,56 +426,8 @@ async function activate(entry) {
     loadLocal(entry.path)
     return
   }
-  if (entry.locked) {
-    toast(t('local.decryptFailed'), 'error')
-    return
-  }
 
-  // The listing infers `kind` from the file name. That is a guess, and it is
-  // wrong for any container whose name was stripped or damaged — such a file is
-  // not "unsupported", it just no longer says what it holds. The container
-  // stores its own type, so ask it before refusing.
-  let kind = entry.kind
-  if (!PLAYABLE_KINDS.has(kind)) {
-    const probed = await probeKind(entry)
-    if (!PLAYABLE_KINDS.has(probed)) {
-      toast(t('local.unsupported'), 'error')
-      return
-    }
-    kind = probed
-  }
-
-  // The mini-playlist is the current folder filtered to the same media kind, so
-  // an album of songs or a season of episodes plays through without re-picking.
-  // Plain files are included: the media registry passes them through as-is.
-  const playlist = local.entries
-    .filter((item) => playableEntry(item) && item.kind === kind)
-    .map((item) => ({ mode: 'local', path: item.path, name: item.name, kind: item.kind }))
-  const index = playlist.findIndex((item) => item.path === entry.path)
-
-  const item = { mode: 'local', path: entry.path, name: entry.name, kind }
-
-  playEntry(item, { playlist, index }).catch((err) => toast(err.message, 'error'))
-}
-
-/**
- * The kind the container itself reports, or `entry.kind` when it cannot be read.
- *
- * Costs one short read of the header plus the metadata block; the session is
- * closed again immediately. A failure leaves the caller's name-based verdict
- * standing, so an unreadable file still reports "unsupported" rather than
- * hanging on a probe.
- */
-async function probeKind(entry) {
-  try {
-    const res = await window.ske.media.probeKind({
-      target: entry.path,
-      name: entry.name,
-    })
-    return res?.kind || entry.kind
-  } catch {
-    return entry.kind
-  }
+  await playLocalEntry(entry)
 }
 
 async function download(entry) {
@@ -476,36 +439,63 @@ async function download(entry) {
   }
 }
 
-/** Only a container that decrypted successfully has anything to write out. */
+/** Folders download as a tree; main walks them because only it holds the names. */
+async function downloadFolder(entry) {
+  try {
+    const res = await enqueueFolderDownload({
+      mode: 'local',
+      path: entry.path,
+      name: entry.name,
+    })
+    toast(t('files.queuedFolder', { name: entry.name, count: res.queued }), 'ok')
+    if (res.skipped) toast(t('files.skippedLocked', { count: res.skipped }), 'error')
+  } catch (err) {
+    toast(err.message, 'error')
+  }
+}
+
+/** Folders are walked; only a container that decrypted has bytes to write out. */
 function isDownloadable(entry) {
-  return !entry.isDir && entry.encrypted && !entry.locked
+  return entry.isDir || (entry.encrypted && !entry.locked)
 }
 
 /** Queue a batch one by one: `enqueueDownload` reports failures per file. */
 async function downloadMany(entries) {
-  let added = 0
+  let queued = 0
+  let skipped = 0
   let failure = null
 
   for (const entry of entries) {
     try {
-      await enqueueDownload({ mode: 'local', path: entry.path, name: entry.name })
-      added += 1
+      if (entry.isDir) {
+        const res = await enqueueFolderDownload({
+          mode: 'local',
+          path: entry.path,
+          name: entry.name,
+        })
+        queued += res.queued || 0
+        skipped += res.skipped || 0
+      } else {
+        await enqueueDownload({ mode: 'local', path: entry.path, name: entry.name })
+        queued += 1
+      }
     } catch (err) {
       failure = failure || err
     }
   }
 
-  if (added) toast(t('files.queuedMany', { count: added }), 'ok')
+  if (queued) toast(t('files.queuedMany', { count: queued }), 'ok')
+  if (skipped) toast(t('files.skippedLocked', { count: skipped }), 'error')
   if (failure) toast(failure.message, 'error')
 }
 
 function downloadSelected() {
-  const files = downloadableSelected.value
-  if (!files.length) {
+  const targets = downloadableSelected.value
+  if (!targets.length) {
     toast(t('local.nothingDownloadable'), 'error')
     return
   }
-  downloadMany(files)
+  downloadMany(targets)
 }
 
 // ── Context menu ──
@@ -554,14 +544,14 @@ function buildMenu(entry, players = []) {
   const targets = marked ? [...selectedEntries.value] : [entry]
 
   if (targets.length > 1) {
-    const files = targets.filter(isDownloadable)
+    const items = targets.filter(isDownloadable)
     return grouped([
       [
         {
-          label: t('files.downloadCount', { count: files.length }),
+          label: t('files.downloadItems', { count: items.length }),
           icon: '⤓',
-          disabled: !files.length,
-          action: () => downloadMany(files),
+          disabled: !items.length,
+          action: () => downloadMany(items),
         },
       ],
       [{ label: t('files.clearSelection'), icon: '✕', action: clearSelection }],
@@ -580,8 +570,14 @@ function buildMenu(entry, players = []) {
   // the bottom where a mis-aimed click cannot reach it on the way to something
   // else. Opening is a left click, so the menu carries only the extras.
   const file = []
-  // Only containers are worth writing out again: a plain file already is one.
-  if (!entry.isDir && entry.encrypted) {
+  if (entry.isDir) {
+    file.push({
+      label: t('files.downloadFolder'),
+      icon: '⤓',
+      action: () => downloadFolder(entry),
+    })
+  } else if (entry.encrypted) {
+    // Only containers are worth writing out again: a plain file already is one.
     file.push({
       label: t('files.download'),
       icon: '⤓',
@@ -825,13 +821,6 @@ async function submitDelete() {
   }
 }
 
-const PLAYABLE_KINDS = new Set(['video', 'audio', 'image'])
-
-/** Containers and plain files both play; only broken containers are excluded. */
-function playableEntry(entry) {
-  return !entry.isDir && !entry.locked && PLAYABLE_KINDS.has(entry.kind)
-}
-
 /**
  * Every entry carries its state: a local folder can hold containers next to
  * files the user dropped in by hand, and only the containers need the password.
@@ -891,6 +880,16 @@ function glyph(entry) {
   font-size: 12px;
   line-height: 1.7;
   color: var(--muted);
+}
+
+/* Which config is being unlocked: the password belongs to this folder. */
+.gate-lib {
+  margin-bottom: -2px;
+}
+
+/* Adding another config from the gate: same width as the unlock button. */
+.gate-card .ghost {
+  width: 100%;
 }
 
 .toolbar {
@@ -957,6 +956,15 @@ function glyph(entry) {
 
 .sm {
   padding: 5px 10px;
+  font-size: 12px;
+}
+
+/* The root switcher sits between `.sm` buttons: same height, same weight. */
+.root-select {
+  width: auto;
+  max-width: 170px;
+  height: 28px;
+  padding: 0 8px;
   font-size: 12px;
 }
 

@@ -81,17 +81,17 @@ export async function setJobCover(id, coverPath, filePath = null) {
   return res.jobs
 }
 
-/** Start one staged row. */
-export async function startJob(id) {
-  const res = await window.ske.jobs.start(id)
+/** Start one staged row, handing over the folder and password filled in since. */
+export async function startJob(id, { destDir = '', password = '' } = {}) {
+  const res = await window.ske.jobs.start(id, { destDir, password })
   if (!res?.ok) throw new Error(res?.error || t('errors.startJobFailed'))
   if (res.jobs) jobs.items = res.jobs
   return res.jobs
 }
 
 /** Start every staged row. Returns how many were started. */
-export async function startAllJobs() {
-  const res = await window.ske.jobs.startAll()
+export async function startAllJobs({ destDir = '', password = '' } = {}) {
+  const res = await window.ske.jobs.startAll({ destDir, password })
   if (!res?.ok) throw new Error(res?.error || t('errors.startJobFailed'))
   if (res.jobs) jobs.items = res.jobs
   return res.started || 0

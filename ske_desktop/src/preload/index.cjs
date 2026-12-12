@@ -9,15 +9,6 @@ contextBridge.exposeInMainWorld('ske', {
   app: {
     info: () => invoke('app:info'),
     newWindow: (route) => invoke('window:new', route),
-    /**
-     * A `.ske` opened from the OS (double-click, "open with"). Main sends the
-     * absolute path once the window exists, so this also covers cold start.
-     */
-    onOpenFile: (callback) => {
-      const handler = (_event, payload) => callback(payload)
-      ipcRenderer.on('app:openFile', handler)
-      return () => ipcRenderer.removeListener('app:openFile', handler)
-    },
   },
 
   /** Theme is per-document, so a toggle in one window is pushed to the others. */
@@ -118,6 +109,7 @@ contextBridge.exposeInMainWorld('ske', {
   dialog: {
     /** Existing container (decrypt / play). */
     pickFile: () => invoke('dialog:pickFile'),
+    pickContainers: () => invoke('dialog:pickContainers'),
     /** Plaintext sources to encrypt; multiple files per pick. */
     pickSourceFiles: () => invoke('dialog:pickSourceFiles'),
     /** An image to use as the preview instead of the automatic frame sample. */
@@ -170,9 +162,17 @@ contextBridge.exposeInMainWorld('ske', {
     unlock: (password) => invoke('local:unlock', password),
     lock: () => invoke('local:lock'),
     status: () => invoke('local:status'),
-    setRoot: (dir) => invoke('local:setRoot', dir),
+    /** Configs: create or edit a folder's password, switch, or forget one. */
+    saveLibrary: (payload) => invoke('local:saveLibrary', payload),
+    selectLibrary: (id) => invoke('local:selectLibrary', id),
+    removeLibrary: (id) => invoke('local:removeLibrary', id),
     list: (path) => invoke('local:list', path),
     play: (payload) => invoke('local:play', payload),
+    /**
+     * The opener window's one job: unlock the `.ske` it was created for. The
+     * path stays in main; the password is all this call carries.
+     */
+    openFile: (password) => invoke('local:openFile', password),
     mkdir: (payload) => invoke('local:mkdir', payload),
     rename: (payload) => invoke('local:rename', payload),
     remove: (payload) => invoke('local:remove', payload),
@@ -188,9 +188,9 @@ contextBridge.exposeInMainWorld('ske', {
     /** Per-row cover: a path, or `null` to fall back to the automatic sample. */
     setCover: (payload) => invoke('jobs:setCover', payload),
     /** Start one staged row. */
-    start: (id) => invoke('jobs:start', id),
+    start: (id, form) => invoke('jobs:start', { id, ...(form || {}) }),
     /** Start every staged row. */
-    startAll: () => invoke('jobs:startAll'),
+    startAll: (form) => invoke('jobs:startAll', form || {}),
     add: (payload) => invoke('jobs:add', payload),
     cancel: (id) => invoke('jobs:cancel', id),
     clear: () => invoke('jobs:clear'),
@@ -205,6 +205,9 @@ contextBridge.exposeInMainWorld('ske', {
   downloads: {
     list: () => invoke('downloads:list'),
     add: (payload) => invoke('downloads:add', payload),
+    addFolder: (payload) => invoke('downloads:addFolder', payload),
+    addTree: (payload) => invoke('downloads:addTree', payload),
+    scanCovers: (payload) => invoke('downloads:scanCovers', payload),
     cancel: (id) => invoke('downloads:cancel', id),
     clear: () => invoke('downloads:clear'),
     reveal: (id) => invoke('downloads:reveal', id),
@@ -289,6 +292,8 @@ contextBridge.exposeInMainWorld('ske', {
 
   window: {
     close: () => invoke('window:close'),
+    /** Grow the opener window to player size, once the user picks "open". */
+    playerSize: () => invoke('window:playerSize'),
     /** Maximise state for the custom title bar's restore icon. */
     state: () => invoke('window:state'),
     minimize: () => invoke('window:minimize'),

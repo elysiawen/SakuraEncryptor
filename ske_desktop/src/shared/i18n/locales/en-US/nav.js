@@ -5,11 +5,11 @@
  * as two entries.
  */
 export default {
-  encrypt: 'Encrypt',
+  encrypt: 'Workbench',
   browse: 'Cloud library',
   local: 'Local library',
   transfers: 'Transfers',
   settings: 'Settings',
-  profiles: 'Cloud profiles',
+  profiles: 'Profiles',
   diagnostics: 'Diagnostics',
 }

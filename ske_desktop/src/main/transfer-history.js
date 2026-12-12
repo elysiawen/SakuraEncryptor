@@ -6,20 +6,19 @@
  * screen that never moves again — the honest thing is for it to be gone.
  *
  * What is stored is exactly what the transfers page renders, including paths in
- * the clear. Those are the user's own library layout (the same material
- * `settings.json` already holds), they never leave this machine, and encrypting
+ * the clear. Those are the user's own library layout (the same material the
+ * settings table already holds), they never leave this machine, and encrypting
  * them would only mean losing the history when the keychain is reset. No
  * credential ever reaches here: the queues hand over an explicit record rather
  * than a job object, so a password added to a job later cannot leak by accident.
  *
- * Writes are small (a few hundred rows), rare (once per finished job) and
- * synchronous, because the one write that matters most is the last one — on a
- * quit that gives an async write no chance to land.
+ * The record is stored whole in one column — the two kinds do not share a field
+ * list, and the row is a view model the page renders verbatim (see `db.js`). The
+ * table is rewritten when the history changes: a few hundred rows, once per
+ * finished job, and the one write that matters most is the last one — on a quit
+ * that gives an async write no chance to land.
  */
-import fs from 'node:fs'
-import path from 'node:path'
-
-const HISTORY_VERSION = 1
+import { transaction } from './db.js'
 
 /** How many rows to keep. Old ones are dropped, newest first. */
 const DEFAULT_LIMIT = 300
@@ -37,12 +36,12 @@ function isRecord(value) {
 export class TransferHistory {
   /**
    * @param {object} options
-   * @param {string} options.filePath where the JSON lives (`userData/transfers.json`)
+   * @param {import('node:sqlite').DatabaseSync} options.db
    * @param {number} [options.limit] rows to keep across both kinds
    */
-  constructor({ filePath, limit = DEFAULT_LIMIT } = {}) {
-    if (!filePath) throw new Error('TransferHistory needs a file path')
-    this.filePath = filePath
+  constructor({ db, limit = DEFAULT_LIMIT } = {}) {
+    if (!db) throw new Error('TransferHistory needs a database')
+    this.db = db
     this.limit = Math.max(1, limit)
     this.records = []
     this.saveTimer = null
@@ -50,35 +49,23 @@ export class TransferHistory {
   }
 
   /**
-   * Read the history from disk.
+   * Read the history.
    *
-   * A corrupt file is not worth failing a launch over: the app starts with an
-   * empty history and the bad file is kept next to it for support.
+   * A row that cannot be parsed is dropped rather than failing a launch over it:
+   * the history is a convenience, and one bad row must not hide the rest.
    */
   async load() {
-    let raw
-    try {
-      raw = await fs.promises.readFile(this.filePath, 'utf8')
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        console.error(`[transfers] cannot read ${this.filePath}:`, err.message)
+    this.records = []
+    for (const row of this.db.prepare('SELECT record FROM transfers ORDER BY finished_at DESC').all()) {
+      try {
+        const record = JSON.parse(row.record)
+        if (isRecord(record)) this.records.push(record)
+      } catch (err) {
+        console.error('[transfers] cannot read a row:', err.message)
       }
-      this.records = []
-      return this
     }
 
-    try {
-      const parsed = JSON.parse(raw)
-      const list = Array.isArray(parsed) ? parsed : parsed?.records
-      this.records = Array.isArray(list) ? list.filter(isRecord) : []
-    } catch (err) {
-      console.error(`[transfers] cannot parse ${this.filePath}:`, err.message)
-      await fs.promises
-        .rename(this.filePath, `${this.filePath}.corrupt-${Date.now()}`)
-        .catch(() => {})
-      this.records = []
-    }
-
+    if (this.records.length > this.limit) this.records.length = this.limit
     return this
   }
 
@@ -120,7 +107,7 @@ export class TransferHistory {
     this.records = this.records.filter(
       (record) => record.kind !== kind || !gone.has(record.id),
     )
-    // Clearing is an explicit action: the file must agree before the UI does.
+    // Clearing is an explicit action: the database must agree before the UI does.
     if (this.records.length !== before) this.flush()
   }
 
@@ -151,13 +138,23 @@ export class TransferHistory {
       this.saveTimer = null
     }
 
-    const tmp = `${this.filePath}.tmp`
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
-      fs.writeFileSync(tmp, JSON.stringify({ version: HISTORY_VERSION, records: this.records }, null, 2), 'utf8')
-      fs.renameSync(tmp, this.filePath)
+      transaction(this.db, () => {
+        this.db.exec('DELETE FROM transfers')
+        const insert = this.db.prepare(
+          'INSERT INTO transfers (kind, id, finished_at, record) VALUES (?, ?, ?, ?)',
+        )
+        for (const record of this.records) {
+          insert.run(
+            String(record.kind),
+            String(record.id),
+            Number(record.finishedAt) || 0,
+            JSON.stringify(record),
+          )
+        }
+      })
     } catch (err) {
-      console.error(`[transfers] cannot write ${this.filePath}:`, err.message)
+      console.error('[transfers] cannot write the history:', err.message)
     }
   }
 }

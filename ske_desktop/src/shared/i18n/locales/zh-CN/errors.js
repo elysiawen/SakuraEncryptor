@@ -10,6 +10,8 @@ export default {
   /** Guards in `main/ipc.js`, hit by any call the UI makes out of order. */
   locked: '应用已锁定',
   profileMissing: '配置不存在',
+  libraryMissing: '本地配置不存在',
+  libraryDuplicate: '这个目录已经是一条本地配置了',
   serverNotReady: '本地服务尚未就绪',
   localLocked: '本地库尚未解锁',
   cloudDisconnected: '云端会话已断开，请重新连接',
@@ -20,6 +22,8 @@ export default {
   emptyInput: '请先输入内容',
   textDecryptFailed: '解密失败：加密密码错误，或这段文字不是本工具生成的密文',
   needDownloadDir: '请先在设置里选择下载目录',
+  folderNothingDownloadable: '这个文件夹里没有可下载的文件',
+  notAContainer: '这不是一个 .ske 容器',
   downloadIncomplete: '文件尚未下载完成',
   windowClosed: '窗口已关闭',
   playerItemMissing: '缺少要播放的文件',
@@ -201,6 +205,7 @@ export default {
 
   /** Writing and reading containers. */
   noPassword: '缺少加密密码',
+  needOutputDir: '请先选择输出目录',
   badAad: 'AAD 前缀长度异常：{length}',
 
   /** Downloads, uploads and the encrypt workbench. */

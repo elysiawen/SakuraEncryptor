@@ -9,7 +9,7 @@ import { BrowserWindow, app, clipboard, dialog, ipcMain, screen, shell } from 'e
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { listPlayers, playExternal } from './external-player.js'
-import { decryptName, deriveNameKey, encryptName } from './ske-names.js'
+import { decryptName, decryptStoredName, deriveNameKey, encryptName } from './ske-names.js'
 import { applyLanguage, currentLocale, t } from './i18n.js'
 import { kindOfMime } from './media-router.js'
 import { probeSpherical } from './spherical.js'
@@ -129,6 +129,7 @@ export function registerIpc({
   openWindow,
   openStage,
   takeStagePayload,
+  openFilePath,
   stageWindows,
   stageOwnerOf,
   closeMusicStage,
@@ -276,6 +277,21 @@ export function registerIpc({
       ],
     })
     return { path: result.canceled ? null : result.filePaths[0] }
+  })
+
+  /** Pick several containers at once, for the workbench's decrypt panel. */
+  handle('dialog:pickContainers', async () => {
+    const win = mainWindow()
+    if (!win) return { paths: [] }
+    const result = await dialog.showOpenDialog(win, {
+      title: t('dialogs.pickContainer'),
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: t('dialogs.filterContainer'), extensions: ['ske'] },
+        { name: t('dialogs.filterAllFiles'), extensions: ['*'] },
+      ],
+    })
+    return { paths: result.canceled ? [] : result.filePaths }
   })
 
   /**
@@ -849,10 +865,14 @@ export function registerIpc({
 
   handle('local:status', () => localLibrary.status())
 
-  handle('local:setRoot', (_e, dir) => ({
-    ...localLibrary.setRoot(dir),
-    ...localLibrary.status(),
-  }))
+  // Configs: one folder and one password each, the local counterpart of a
+  // cloud profile. Both are edited on the profiles page; the password only
+  // travels in when the user types it.
+  handle('local:saveLibrary', (_e, payload = {}) => localLibrary.saveLibrary(payload))
+
+  handle('local:selectLibrary', (_e, id) => localLibrary.selectLibrary(id))
+
+  handle('local:removeLibrary', (_e, id) => localLibrary.removeLibrary(id))
 
   handle('local:list', (_e, path) => localLibrary.list(path))
 
@@ -877,7 +897,11 @@ export function registerIpc({
    * a stream URL, same as the cloud path.
    */
   handle('local:play', async (event, { path, name }) => {
-    if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
+    // An opener window proves itself with the container's own password, so the
+    // launch lock — which guards the shell, not the media — has nothing to add.
+    if (!isOpener(event) && security.isEnabled() && !security.unlocked) {
+      throw new Error(t('errors.locked'))
+    }
     if (!localLibrary.unlocked) throw new Error(t('errors.localLocked'))
 
     const server = serverInfo()
@@ -895,6 +919,90 @@ export function registerIpc({
     return { ...info, url: `${server.origin}/media/${info.id}?t=${server.token}` }
   })
 
+  /** True when this window was opened for one `.ske` by the OS. */
+  function isOpener(event) {
+    return !!openFilePath?.(event.sender.id)
+  }
+
+  /**
+   * What a listing entry actually holds.
+   *
+   * The listing guesses from the decrypted name, which is wrong for a container
+   * whose name was damaged; the container stores its own type. One short read,
+   * and the throwaway session is closed again immediately.
+   */
+  async function entryKind(entry) {
+    if (entry.kind !== 'other') return entry.kind
+    let id = ''
+    try {
+      const info = await registry.open({
+        target: localLibrary.filePath(entry.path),
+        password: localLibrary.password,
+        name: entry.name,
+      })
+      id = info.id
+      const stored = await registry.metadata(id).catch(() => null)
+      return kindOfMime(stored?.mime || info.mime || '') || entry.kind
+    } catch {
+      return entry.kind
+    } finally {
+      if (id) await registry.close(id).catch(() => {})
+    }
+  }
+
+  /**
+   * Unlock and resolve the container an opener window was created for.
+   *
+   * The path stays in main, keyed by that window: the renderer only supplies the
+   * password. The answer is the same payload a player window takes, so the
+   * opener shows the file exactly the way the library would.
+   */
+  handle('local:openFile', async (event, password) => {
+    const filePath = openFilePath?.(event.sender.id)
+    if (!filePath) throw new Error(t('errors.illegalPath'))
+    if (!password) throw new Error(t('errors.passwordEmpty'))
+
+    const stored = path.basename(filePath)
+    // Prove the password against the file's own name token first: a wrong one
+    // must not leave the library holding a key that decrypts nothing.
+    try {
+      decryptStoredName(stored, deriveNameKey(password))
+    } catch {
+      throw new Error(t('errors.decryptFileFailed'))
+    }
+
+    localLibrary.unlock(password)
+    // Opening a container from the OS also adds its folder to the library: the
+    // user clearly keeps things there.
+    localLibrary.openRoot(path.dirname(filePath))
+
+    const listing = await localLibrary.list('/')
+    // Windows paths compare case-insensitively; the token on disk is authoritative.
+    const sameStored = (name) =>
+      process.platform === 'win32' ? name.toLowerCase() === stored.toLowerCase() : name === stored
+    const entry = listing.entries.find((item) => !item.isDir && sameStored(item.storedName))
+    if (!entry) throw new Error(t('local.notFound', { file: stored }))
+
+    const kind = await entryKind(entry)
+
+    const playlist = listing.entries
+      .filter((item) => !item.isDir && !item.locked && item.kind === kind)
+      .map((item) => ({ mode: 'local', path: item.path, name: item.name, kind }))
+    const index = playlist.findIndex((item) => item.path === entry.path)
+
+    return {
+      // Facts for the window to show before the user decides what to do: the
+      // size is what sits on disk, which is all a listing knows without opening
+      // the container.
+      info: { name: entry.name, kind, size: entry.size, encrypted: entry.encrypted },
+      payload: {
+        item: { mode: 'local', path: entry.path, name: entry.name, kind },
+        playlist,
+        index,
+      },
+    }
+  })
+
   // --- encryption jobs -----------------------------------------------------
 
   handle('jobs:list', () => ({ jobs: jobs.snapshot() }))
@@ -904,16 +1012,16 @@ export function registerIpc({
     if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
 
     // An empty password field means "use the active profile's media password",
-    // which is what most users expect when they only have one vault.
+    // which is what most users expect when they only have one vault. Staging may
+    // also happen with no password at all: `jobs.start` checks it before running.
     const secret = password || activeSecrets()?.skePassword || ''
-    if (!secret) throw new Error(t('errors.needSecret'))
 
     return {
       job: jobs.add({
         srcPath,
         destDir,
         password: secret,
-        nameKey: deriveNameKey(secret),
+        nameKey: secret ? deriveNameKey(secret) : undefined,
         // Not a caller switch: every media container gets its preview, because
         // a missing one is permanent. `JobQueue` keeps the option only so tests
         // can skip ffmpeg.
@@ -951,10 +1059,17 @@ export function registerIpc({
   }))
 
   /** Start one staged row. */
-  handle('jobs:start', (_e, id) => ({ jobs: jobs.start(id) }))
+  /** Start one staged row; the form values are checked here, not at pick time. */
+  handle('jobs:start', async (_e, payload = {}) => {
+    const id = typeof payload === 'string' ? payload : payload.id
+    const form = typeof payload === 'object' ? { destDir: payload.destDir, password: payload.password } : {}
+    return { jobs: await jobs.start(id, form) }
+  })
 
   /** Start everything staged. */
-  handle('jobs:startAll', () => jobs.startAll())
+  handle('jobs:startAll', (_e, payload = {}) => {
+    return jobs.startAll({ destDir: payload?.destDir, password: payload?.password })
+  })
 
   handle('jobs:clear', () => ({ jobs: jobs.clearFinished() }))
 
@@ -993,8 +1108,10 @@ export function registerIpc({
 
   handle('downloads:list', () => ({ downloads: downloads.snapshot() }))
 
-  handle('downloads:add', (_e, payload = {}) => {
-    if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
+  handle('downloads:add', (event, payload = {}) => {
+    if (!isOpener(event) && security.isEnabled() && !security.unlocked) {
+      throw new Error(t('errors.locked'))
+    }
 
     const destDir = payload.destDir || storage.settings.download?.dir || ''
     if (!destDir) throw new Error(t('errors.needDownloadDir'))
@@ -1005,9 +1122,64 @@ export function registerIpc({
       path: payload.path,
       name: payload.name,
       destDir,
+      password: payload.password,
     })
 
     return { download, downloads: downloads.snapshot() }
+  })
+
+  /** Queue a whole folder: each file under it becomes its own download row. */
+  handle('downloads:addFolder', async (_e, payload = {}) => {
+    if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
+
+    const destDir = payload.destDir || storage.settings.download?.dir || ''
+    if (!destDir) throw new Error(t('errors.needDownloadDir'))
+
+    const result = await downloads.addFolder({
+      mode: payload.mode,
+      sessionId: payload.sessionId,
+      path: payload.path,
+      name: payload.name,
+      destDir,
+    })
+
+    return { ...result, downloads: downloads.snapshot() }
+  })
+
+  /**
+   * Decrypt a file or a folder picked outside any library.
+   *
+   * The workbench's decrypt panel brings its own password, so the token names —
+   * including folder names — can be turned back into real ones.
+   */
+  handle('downloads:addTree', async (_e, payload = {}) => {
+    if (security.isEnabled() && !security.unlocked) throw new Error(t('errors.locked'))
+
+    const destDir = payload.destDir || storage.settings.download?.dir || ''
+    if (!destDir) throw new Error(t('errors.needDownloadDir'))
+
+    const result = await downloads.addTree({
+      path: payload.path,
+      destDir,
+      password: payload.password,
+      coverPaths: payload.coverPaths,
+    })
+
+    return { ...result, downloads: downloads.snapshot() }
+  })
+
+  /**
+   * Which containers under the given paths carry a preview.
+   *
+   * Header-only, so no password is involved: the panel asks about covers before
+   * anything is decrypted.
+   */
+  handle('downloads:scanCovers', async (_e, payload = {}) => {
+    const entries = await downloads.scanCovers({
+      paths: Array.isArray(payload.paths) ? payload.paths : [],
+      password: payload.password,
+    })
+    return { entries }
   })
 
   handle('downloads:cancel', (_e, id) => ({ cancelled: downloads.cancel(id), downloads: downloads.snapshot() }))
@@ -1175,6 +1347,20 @@ export function registerIpc({
   handle('window:close', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close()
     return { closed: true }
+  })
+
+  /**
+   * Grow the opener from its gate size to a player's.
+   *
+   * Only when the user actually picks "open": the window has to stay compact
+   * while it shows the file's details and the decrypt button.
+   */
+  handle('window:playerSize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return { resized: false }
+    win.setSize(1024, 640)
+    win.center()
+    return { resized: true }
   })
 
   /**

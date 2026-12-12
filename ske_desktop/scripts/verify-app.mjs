@@ -13,9 +13,9 @@
  * coexist; the phases run in sequence inside one. Isolation comes from two
  * things the originals got for free by being separate processes:
  *
- *   - `Storage` and `Security` read `app.getPath('userData')` in their
- *     constructors, so the path is moved before each phase constructs them and
- *     no phase sees another's vault.json / security.json.
+ *   - `Storage` and `Security` are handed a database opened under
+ *     `app.getPath('userData')` by the phase that builds them, so no phase sees
+ *     another's profiles or launch lock.
  *   - IPC handlers are process-global, so each phase's registration is torn
  *     down when it ends (see `resetIpc`) instead of colliding with the next.
  *
@@ -28,6 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MediaRegistry } from '../src/main/media-router.js'
+import { openDatabase } from '../src/main/db.js'
 import { startServer } from '../src/main/server.js'
 import { Storage } from '../src/main/storage.js'
 import { Security } from '../src/main/security.js'
@@ -104,6 +105,11 @@ async function useUserData(phase) {
   return dir
 }
 
+/** The one database a phase's stores share, inside that phase's userData. */
+function phaseDb(dir) {
+  return openDatabase(path.join(dir, 'ske.db'))
+}
+
 function destroyWindows() {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.destroy()
@@ -166,8 +172,9 @@ async function runPhase(phase, fn, budgetMs) {
  */
 async function phaseShell({ check, dir }) {
   const registry = new MediaRegistry()
-  const storage = new Storage()
-  const security = new Security()
+  const db = phaseDb(dir)
+  const storage = new Storage({ db })
+  const security = new Security({ db })
 
   await storage.load()
   // Pin the language: the default is `auto`, which follows the OS, and the
@@ -223,7 +230,7 @@ async function phaseShell({ check, dir }) {
         bootError: !!document.querySelector('.boot-error'),
         downloadsBridge: typeof window.ske.downloads?.add === 'function',
         newWindowBridge: typeof window.ske.app?.newWindow === 'function',
-        openFileBridge: typeof window.ske.app?.onOpenFile === 'function',
+        openFileBridge: typeof window.ske.local?.openFile === 'function',
         stageBridge: typeof window.ske.player?.openWindow === 'function',
       })`)
 
@@ -391,15 +398,22 @@ async function phaseShell({ check, dir }) {
 
       // --- persistence across a "restart" -----------------------------------
       // Same userData directory as this phase, so it reads what the run wrote.
-      const reloaded = new Storage()
+      const reloaded = new Storage({ db: phaseDb(dir) })
       await reloaded.load()
       check('配置已落盘', reloaded.listProfiles().profiles.length === 1)
-      check('密码以密封形式保存', !JSON.stringify(await fsp.readFile(reloaded.vaultPath, 'utf8')).includes('alist-secret'))
+      check(
+        '密码以密封形式保存',
+        !JSON.stringify(reloaded.db.prepare('SELECT * FROM profiles').all()).includes('alist-secret'),
+      )
 
-      const reloadedSecurity = new Security()
+      const reloadedSecurity = new Security({ db: phaseDb(dir) })
       await reloadedSecurity.load()
       check('锁配置已落盘', reloadedSecurity.isEnabled())
-      check('落盘的是哈希而非明文', !JSON.stringify(await fsp.readFile(reloadedSecurity.filePath, 'utf8')).includes('lock-pass-123'))
+      check(
+        '落盘的是哈希而非明文',
+        !JSON.stringify(reloadedSecurity.db.prepare('SELECT record FROM security WHERE id = 1').get())
+          .includes('lock-pass-123'),
+      )
     } catch (err) {
       check('测试执行未抛异常', false, err.message)
     }
@@ -426,8 +440,9 @@ const PNG = Buffer.from(
  */
 async function phaseStage({ check, dir }) {
   const registry = new MediaRegistry()
-  const storage = new Storage()
-  const security = new Security()
+  const db = phaseDb(dir)
+  const storage = new Storage({ db })
+  const security = new Security({ db })
   const cloud = new CloudService()
   const localLibrary = new LocalLibrary()
   let server = null
@@ -551,10 +566,11 @@ async function phaseStage({ check, dir }) {
  * That link is easy to break silently — the window then just sits on "正在解密"
  * until its fallback message appears — so this drives the real channels.
  */
-async function phaseMusic({ check }) {
+async function phaseMusic({ check, dir }) {
   const registry = new MediaRegistry()
-  const storage = new Storage()
-  const security = new Security()
+  const db = phaseDb(dir)
+  const storage = new Storage({ db })
+  const security = new Security({ db })
   const cloud = new CloudService()
   const localLibrary = new LocalLibrary()
 

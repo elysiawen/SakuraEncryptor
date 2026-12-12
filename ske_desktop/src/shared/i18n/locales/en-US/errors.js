@@ -10,6 +10,8 @@ export default {
   /** Guards in `main/ipc.js`, hit by any call the UI makes out of order. */
   locked: 'The app is locked',
   profileMissing: 'That profile does not exist',
+  libraryMissing: 'That local config does not exist',
+  libraryDuplicate: 'That folder already has a local config',
   serverNotReady: 'The local server is not ready yet',
   localLocked: 'The local library is locked',
   cloudDisconnected: 'The cloud session dropped; connect again',
@@ -20,6 +22,8 @@ export default {
   emptyInput: 'Type something first',
   textDecryptFailed: 'Decryption failed: wrong password, or this text was not produced by this tool',
   needDownloadDir: 'Pick a download folder in Settings first',
+  folderNothingDownloadable: 'This folder has no downloadable files',
+  notAContainer: 'This is not a .ske container',
   downloadIncomplete: 'The file has not finished downloading',
   windowClosed: 'The window is closed',
   playerItemMissing: 'No file was given to play',
@@ -202,6 +206,7 @@ export default {
 
   /** Writing and reading containers. */
   noPassword: 'No encryption password given',
+  needOutputDir: 'Choose an output folder first',
   badAad: 'AAD prefix has an impossible length: {length}',
 
   /** Downloads, uploads and the encrypt workbench. */

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Same tight CSP as the player: this window only ever shows local media. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; media-src 'self' http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'"
+    />
+    <!-- Replaced by OpenView once the container's real name is known. -->
+    <title>Sakura Encryptor</title>
+  </head>
+  <body style="margin: 0; background: var(--bg)">
+    <div id="app">
+      <p style="margin:0;padding:20px;color:var(--muted);font:12px/1.7 system-ui,sans-serif">
+        正在加载…
+      </p>
+    </div>
+    <script type="module" src="./open-main.js"></script>
+  </body>
+</html>

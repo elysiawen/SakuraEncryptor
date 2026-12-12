@@ -2,8 +2,8 @@
  * App launch lock.
  *
  * Scope, stated plainly: this keeps a passer-by out of an unlocked machine. It
- * is not disk encryption — someone with the user's file system can read
- * `security.json` and attack the password hash offline. `scrypt` with a
+ * is not disk encryption — someone with the user's file system can read the
+ * `security` row and attack the password hash offline. `scrypt` with a
  * per-install salt makes that expensive enough to be pointless for the casual
  * case, which is what a launch lock is for.
  *
@@ -18,10 +18,8 @@
  * password: with `match: 'any'` the app has to verify a code *without* being
  * given the password first.
  */
-import { app, safeStorage } from 'electron'
+import { safeStorage } from 'electron'
 import crypto from 'node:crypto'
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import { t } from './i18n.js'
 import { decodeSecret, encodeBase32, generateSecret, otpauthUri, verifyCode } from './totp.js'
 
@@ -41,43 +39,51 @@ export const MIN_PASSWORD_LENGTH = 6
 export const MATCH_ALL = 'all'
 export const MATCH_ANY = 'any'
 
+/** Nothing configured: the app opens straight into the UI. */
+const EMPTY_RECORD = { version: RECORD_VERSION, password: null, totp: null, match: MATCH_ALL }
+
 export class Security {
-  constructor() {
-    this.filePath = path.join(app.getPath('userData'), 'security.json')
-    this.record = { version: RECORD_VERSION, password: null, totp: null, match: MATCH_ALL }
+  constructor({ db } = {}) {
+    if (!db) throw new Error('Security needs a database')
+    this.db = db
+    this.record = { ...EMPTY_RECORD }
     this.failedAttempts = 0
     this.lockedUntil = 0
     this.unlocked = false
   }
 
   async load() {
-    try {
-      const raw = await fs.readFile(this.filePath, 'utf8')
-      const parsed = JSON.parse(raw)
-      if (parsed && typeof parsed === 'object') {
-        this.record = {
-          version: RECORD_VERSION,
-          password: null,
-          totp: null,
-          match: MATCH_ALL,
-          ...parsed,
-        }
-      }
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        console.error('[security] cannot read lock file:', err.message)
-      }
+    const stored = this.#read()
+    if (stored && typeof stored === 'object') {
+      this.record = { ...EMPTY_RECORD, ...stored }
     }
     // Nothing configured means the app opens straight into the UI.
     this.unlocked = !this.isEnabled()
     return this
   }
 
+  #read() {
+    const row = this.db.prepare('SELECT record FROM security WHERE id = 1').get()
+    if (!row) return null
+    try {
+      return JSON.parse(row.record)
+    } catch (err) {
+      console.error('[security] cannot read the lock record:', err.message)
+      return null
+    }
+  }
+
   async save() {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true })
-    const tmp = `${this.filePath}.tmp`
-    await fs.writeFile(tmp, JSON.stringify(this.record, null, 2), 'utf8')
-    await fs.rename(tmp, this.filePath)
+    this.#write()
+  }
+
+  #write() {
+    this.db
+      .prepare(
+        `INSERT INTO security (id, record) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET record = excluded.record`,
+      )
+      .run(JSON.stringify(this.record))
   }
 
   /** Configured factors, in the order the lock screen should ask for them. */

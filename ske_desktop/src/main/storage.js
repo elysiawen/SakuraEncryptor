@@ -3,23 +3,22 @@
  *
  * Two separate concerns, deliberately:
  *
- *  - `vault.json` holds cloud profiles. Server, username and base path are
- *    plaintext (they are not secrets and the UI needs them before unlock); the
- *    two passwords are sealed with the OS keychain via `safeStorage`, which is
- *    the desktop equivalent of Android's Keystore.
- *  - `settings.json` holds UI preferences. Nothing secret there, so it stays
- *    readable — that keeps a corrupt keychain from bricking the app's layout.
+ *  - the `profiles` table holds cloud profiles. Server, username and base path
+ *    are plaintext (they are not secrets and the UI needs them before unlock);
+ *    the two passwords are sealed with the OS keychain via `safeStorage`, which
+ *    is the desktop equivalent of Android's Keystore, and what is stored is the
+ *    sealed record itself — only `safeStorage` may interpret it.
+ *  - the `settings` table holds UI preferences. Nothing secret there, so it
+ *    stays readable — that keeps a corrupt keychain from bricking the app's
+ *    layout.
  *
- * Writes go through a temp file + rename so a crash mid-save cannot leave a
- * half-written vault behind, which would lose every profile at once.
+ * Each change is one transaction (see `db.js`), so a crash mid-save cannot leave
+ * half a vault behind, which would lose every profile at once.
  */
-import { app, safeStorage } from 'electron'
+import { safeStorage } from 'electron'
 import crypto from 'node:crypto'
-import fs from 'node:fs/promises'
-import path from 'node:path'
+import { transaction } from './db.js'
 import { t } from './i18n.js'
-
-const VAULT_VERSION = 1
 
 export const DEFAULT_SETTINGS = {
   theme: 'dark',
@@ -63,6 +62,23 @@ export const DEFAULT_SETTINGS = {
   download: {
     /** Empty means "ask every time": there is no sane cross-platform default. */
     dir: '',
+  },
+  /**
+   * Where the workbench decrypts to. Separate from `encrypt.outputDir`: the two
+   * flows rarely point at the same folder, and sharing one made switching
+   * modes silently move the other one's destination.
+   */
+  decrypt: {
+    outputDir: '',
+  },
+  /**
+   * The local library's configs: one folder each, with its own sealed password.
+   * A user may keep containers in more than one place, and each may be locked
+   * with a different password, so the list is the library.
+   */
+  local: {
+    libraries: [],
+    activeId: '',
   },
   window: {
     width: 1440,
@@ -121,29 +137,68 @@ export const DEFAULT_SETTINGS = {
   },
 }
 
-function userDataPath(name) {
-  return path.join(app.getPath('userData'), name)
-}
-
-async function readJson(filePath, fallback) {
-  try {
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw)
-  } catch (err) {
-    if (err.code === 'ENOENT') return fallback
-    // A corrupted file must not take the app down: keep a copy for support and
-    // start from defaults, which the UI can explain.
-    console.error(`[storage] cannot read ${filePath}:`, err.message)
-    await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {})
-    return fallback
+/** Defaults underneath whatever the user has already chosen, section by section. */
+function mergeSettings(stored) {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    cache: { ...DEFAULT_SETTINGS.cache, ...(stored.cache || {}) },
+    playback: { ...DEFAULT_SETTINGS.playback, ...(stored.playback || {}) },
+    encrypt: { ...DEFAULT_SETTINGS.encrypt, ...(stored.encrypt || {}) },
+    download: { ...DEFAULT_SETTINGS.download, ...(stored.download || {}) },
+    decrypt: { ...DEFAULT_SETTINGS.decrypt, ...(stored.decrypt || {}) },
+    local: {
+      ...DEFAULT_SETTINGS.local,
+      ...(stored.local || {}),
+      libraries: Array.isArray(stored.local?.libraries) ? stored.local.libraries : [],
+    },
+    window: { ...DEFAULT_SETTINGS.window, ...(stored.window || {}) },
+    embedded: { ...DEFAULT_SETTINGS.embedded, ...(stored.embedded || {}) },
+    webdav: { ...DEFAULT_SETTINGS.webdav, ...(stored.webdav || {}) },
   }
 }
 
-async function writeJson(filePath, value) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp`
-  await fs.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8')
-  await fs.rename(tmp, filePath)
+/** One profile as a row of `profiles`, secrets included. */
+function profileRow(profile, position) {
+  return [
+    profile.id,
+    profile.name || '',
+    profile.provider === 'openlist' ? 'openlist' : 'alist',
+    profile.server || '',
+    profile.username || '',
+    profile.basePath || '',
+    profile.remember ? 1 : 0,
+    profile.embedded ? 1 : 0,
+    profile.secrets?.password ? JSON.stringify(profile.secrets.password) : null,
+    profile.secrets?.skePassword ? JSON.stringify(profile.secrets.skePassword) : null,
+    position,
+  ]
+}
+
+function profileFromRow(row) {
+  const secrets = {}
+  for (const [column, key] of [
+    [row.password, 'password'],
+    [row.ske_password, 'skePassword'],
+  ]) {
+    if (!column) continue
+    try {
+      secrets[key] = JSON.parse(column)
+    } catch (err) {
+      console.error(`[storage] cannot read the ${key} of ${row.id}:`, err.message)
+    }
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    provider: row.provider,
+    server: row.server,
+    username: row.username,
+    basePath: row.base_path,
+    remember: row.remember === 1,
+    embedded: row.embedded === 1,
+    secrets,
+  }
 }
 
 /** Seal a secret with the OS keychain. Returns null for an empty value. */
@@ -192,51 +247,81 @@ function publicProfile(profile) {
 }
 
 export class Storage {
-  constructor() {
-    this.vaultPath = userDataPath('vault.json')
-    this.settingsPath = userDataPath('settings.json')
-    this.vault = { version: VAULT_VERSION, profiles: [], activeId: null }
+  constructor({ db } = {}) {
+    if (!db) throw new Error('Storage needs a database')
+    this.db = db
+    this.vault = { profiles: [], activeId: null }
     this.settings = structuredClone(DEFAULT_SETTINGS)
     this.loaded = false
   }
 
   async load() {
-    const vault = await readJson(this.vaultPath, null)
-    if (vault && Array.isArray(vault.profiles)) {
-      this.vault = {
-        version: vault.version ?? VAULT_VERSION,
-        profiles: vault.profiles,
-        activeId: vault.activeId ?? null,
-      }
-    }
-
-    const settings = await readJson(this.settingsPath, null)
-    if (settings) {
-      // Shallow-merge per section so a new default key is not lost when the
-      // user already has an older settings file.
-      this.settings = {
-        ...DEFAULT_SETTINGS,
-        ...settings,
-        cache: { ...DEFAULT_SETTINGS.cache, ...(settings.cache || {}) },
-        playback: { ...DEFAULT_SETTINGS.playback, ...(settings.playback || {}) },
-        encrypt: { ...DEFAULT_SETTINGS.encrypt, ...(settings.encrypt || {}) },
-        download: { ...DEFAULT_SETTINGS.download, ...(settings.download || {}) },
-        window: { ...DEFAULT_SETTINGS.window, ...(settings.window || {}) },
-        embedded: { ...DEFAULT_SETTINGS.embedded, ...(settings.embedded || {}) },
-        webdav: { ...DEFAULT_SETTINGS.webdav, ...(settings.webdav || {}) },
-      }
-    }
-
+    this.#readVault()
+    this.#readSettings()
     this.loaded = true
     return this
   }
 
+  #readVault() {
+    const rows = this.db.prepare('SELECT * FROM profiles ORDER BY position').all()
+    const active = this.db.prepare('SELECT value FROM app_state WHERE key = ?').get('activeId')
+    this.vault = {
+      profiles: rows.map(profileFromRow),
+      activeId: active?.value ?? null,
+    }
+  }
+
+  #readSettings() {
+    const stored = {}
+    for (const row of this.db.prepare('SELECT key, value FROM settings').all()) {
+      try {
+        stored[row.key] = JSON.parse(row.value)
+      } catch (err) {
+        console.error(`[storage] cannot read the ${row.key} settings:`, err.message)
+      }
+    }
+    this.settings = mergeSettings(stored)
+  }
+
   async saveVault() {
-    await writeJson(this.vaultPath, this.vault)
+    this.#writeVault()
+  }
+
+  #writeVault() {
+    transaction(this.db, () => {
+      // Rewritten whole: a vault is a handful of rows, and replacing them is one
+      // statement instead of a diff that has to track deletes and reordering.
+      this.db.exec('DELETE FROM profiles')
+      const insert = this.db.prepare(
+        `INSERT INTO profiles
+           (id, name, provider, server, username, base_path, remember, embedded,
+            password, ske_password, position)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      this.vault.profiles.forEach((profile, position) => {
+        insert.run(...profileRow(profile, position))
+      })
+      this.db
+        .prepare(
+          `INSERT INTO app_state (key, value) VALUES (?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        )
+        .run('activeId', this.vault.activeId ?? null)
+    })
   }
 
   async saveSettings() {
-    await writeJson(this.settingsPath, this.settings)
+    this.#writeSettings()
+  }
+
+  #writeSettings() {
+    transaction(this.db, () => {
+      this.db.exec('DELETE FROM settings')
+      const insert = this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)')
+      for (const key of Object.keys(DEFAULT_SETTINGS)) {
+        insert.run(key, JSON.stringify(this.settings[key]))
+      }
+    })
   }
 
   // --- profiles ------------------------------------------------------------

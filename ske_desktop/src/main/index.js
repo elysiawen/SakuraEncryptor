@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MediaRegistry } from './media-router.js'
+import { openDatabase } from './db.js'
 import { startDavServer, startServer } from './server.js'
 import { sealSecret, Storage, unsealSecret } from './storage.js'
 import { Security } from './security.js'
@@ -34,8 +35,13 @@ const devUrl = process.env.SKE_DEV_URL || 'http://localhost:5173'
 if (process.platform === 'win32') app.setAppUserModelId('com.sakura.encryptor')
 
 const registry = new MediaRegistry()
-const storage = new Storage()
-const security = new Security()
+
+// Everything the app remembers lives in this one file: the vault, the settings,
+// the launch lock, the finished transfers and the uploads still in flight.
+const userDataDir = app.getPath('userData')
+const db = openDatabase(path.join(userDataDir, 'ske.db'))
+const storage = new Storage({ db })
+const security = new Security({ db })
 
 // Previews survive restarts, but only as AES-GCM blobs keyed by the media
 // password: the directory alone reveals nothing. The setting is read lazily so
@@ -51,7 +57,19 @@ const thumbCache = new ThumbDiskCache({
 thumbCache.load().catch(() => {})
 
 const cloud = new CloudService({ thumbCache })
-const localLibrary = new LocalLibrary()
+/**
+ * The local library browses configured folders, one password each: containers
+ * may live on more than one disk and a single password would not open them all.
+ * The list survives restarts, and a remembered password is sealed by safeStorage.
+ *
+ * The saved configs are handed over in `hydrate`, after `storage.load()`: reading
+ * them here would only ever see the defaults and the first save would erase them.
+ */
+const localLibrary = new LocalLibrary({
+  onLibrariesChange: (libraries, activeId) => {
+    storage.patchSettings({ local: { libraries, activeId } }).catch(() => {})
+  },
+})
 
 /**
  * The libraries as a WebDAV folder, so Explorer / Finder / Nautilus can mount
@@ -308,15 +326,11 @@ function broadcaster(channel) {
 // Finished transfers outlive the window: the queue rows are what the transfers
 // page shows, and "what did I upload yesterday" is a question nobody wants to
 // answer by browsing the server.
-const transferHistory = new TransferHistory({
-  filePath: path.join(app.getPath('userData'), 'transfers.json'),
-})
+const transferHistory = new TransferHistory({ db })
 
 // Uploads whose storage write is still running on the server: the task id is
 // the only handle on them once this process is gone.
-const pendingUploads = new PendingUploads({
-  filePath: path.join(app.getPath('userData'), 'pending-uploads.json'),
-})
+const pendingUploads = new PendingUploads({ db })
 
 const jobs = new JobQueue({ onUpdate: broadcaster('jobs:update') })
 const downloads = new DownloadQueue({
@@ -457,7 +471,7 @@ const embedded = new EmbeddedService({
   storage,
   onUpdate: broadcaster('embedded:update'),
 })
-/** A `.ske` from the command line, held until a renderer exists to receive it. */
+/** A `.ske` from the command line, opened once the app is ready. */
 let pendingOpenFile = ''
 /**
  * Every open player window. Each file gets its own: opening a second track or
@@ -515,17 +529,50 @@ function focusWindow() {
   return win
 }
 
-/** Hand a container path to the renderer, queueing it if no window exists yet. */
-function sendOpenFile(filePath) {
-  const win = focusWindow()
-  if (!win) {
-    pendingOpenFile = filePath
+/**
+ * The container each opener window is asking for, keyed by webContents id.
+ *
+ * The path never travels through the renderer: that window was opened for one
+ * file, and the password is the only thing it has to contribute.
+ */
+const openFilePaths = new Map()
+/** The opener windows still alive, keyed by the file they were opened for. */
+const openFileWindows = new Map()
+
+/**
+ * Bring up the window a `.ske` from the OS opens in.
+ *
+ * A double-clicked container gets a window of its own instead of the shell: the
+ * whole app is not what the user asked for, and the file still has to be
+ * decrypted with its own password. One file, one opener.
+ */
+function openFileWindow(filePath) {
+  const existing = openFileWindows.get(filePath)
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
     return
   }
-  win.webContents.send('app:openFile', {
-    path: filePath,
-    name: path.basename(filePath),
-    dir: path.dirname(filePath),
+
+  const win = createWindow({
+    page: 'open.html',
+    primary: false,
+    width: 520,
+    height: 340,
+    minWidth: 420,
+    minHeight: 300,
+    title: t('local.openFileTitle'),
+    frame: false,
+  })
+
+  const id = win.webContents.id
+  openFilePaths.set(id, filePath)
+  openFileWindows.set(filePath, win)
+
+  win.on('closed', () => {
+    openFilePaths.delete(id)
+    if (openFileWindows.get(filePath) === win) openFileWindows.delete(filePath)
   })
 }
 
@@ -673,17 +720,6 @@ function createWindow({
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {})
     return { action: 'deny' }
-  })
-
-  win.webContents.once('did-finish-load', () => {
-    if (isPrimary && pendingOpenFile) {
-      win.webContents.send('app:openFile', {
-        path: pendingOpenFile,
-        name: path.basename(pendingOpenFile),
-        dir: path.dirname(pendingOpenFile),
-      })
-      pendingOpenFile = ''
-    }
   })
 
   // The player window is a separate HTML entry: it must not mount the shell or
@@ -846,7 +882,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     const file = skeFileFromArgv(argv)
     if (file) {
-      sendOpenFile(file)
+      openFileWindow(file)
       return
     }
     focusWindow()
@@ -855,13 +891,21 @@ if (!app.requestSingleInstanceLock()) {
   // macOS delivers file associations through an event rather than argv.
   app.on('open-file', (event, filePath) => {
     event.preventDefault()
-    if (app.isReady()) sendOpenFile(filePath)
+    if (app.isReady()) openFileWindow(filePath)
     else pendingOpenFile = filePath
   })
 }
 
 app.whenReady().then(async () => {
   await storage.load()
+
+  // Settings are only real from here on: give the library its configs before
+  // anything can browse or save, so a fresh launch never writes an empty list
+  // over what the last one stored.
+  localLibrary.hydrate({
+    libraries: storage.settings.local?.libraries,
+    activeId: storage.settings.local?.activeId,
+  })
 
   // Rows finished in a previous run go back into the same maps as live jobs, so
   // the transfers page renders history without a special case for it.
@@ -906,6 +950,10 @@ app.whenReady().then(async () => {
 
   if (!isDev) Menu.setApplicationMenu(null)
 
+  // A config whose password the user asked to remember opens without a prompt,
+  // and safeStorage is only usable from here on.
+  localLibrary.restore()
+
   ipcApi = registerIpc({
     storage,
     security,
@@ -924,6 +972,7 @@ app.whenReady().then(async () => {
     openWindow,
     openStage,
     takeStagePayload,
+    openFilePath: (id) => openFilePaths.get(id) || '',
     stageWindows: stageWindowList,
     stageOwnerOf,
     closeMusicStage,
@@ -944,7 +993,14 @@ app.whenReady().then(async () => {
   // `embedded:update` stream.
   embedded.restore().catch(() => {})
 
-  createWindow()
+  // A `.ske` on the command line owns this launch: its own window is the app,
+  // and the shell stays closed until the user asks for it from the tray.
+  if (pendingOpenFile) {
+    openFileWindow(pendingOpenFile)
+    pendingOpenFile = ''
+  } else {
+    createWindow()
+  }
 
   // Warm the external-player detection in the background: the first right-click
   // should not pay for the registry queries behind it.

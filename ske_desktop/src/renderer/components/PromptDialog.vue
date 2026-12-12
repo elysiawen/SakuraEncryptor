@@ -18,9 +18,9 @@
     <input
       ref="field"
       v-model="text"
-      type="text"
+      :type="password ? 'password' : 'text'"
       :placeholder="placeholder"
-      autocomplete="off"
+      :autocomplete="password ? 'new-password' : 'off'"
     />
 
     <label v-if="checkboxLabel" class="dlg-check">
@@ -57,6 +57,8 @@ const props = defineProps({
   confirmText: { type: String, default: '' },
   busy: { type: Boolean, default: false },
   error: { type: String, default: '' },
+  /** Masks what is typed: the same dialog also asks for passwords. */
+  password: { type: Boolean, default: false },
 })
 
 const confirmLabel = computed(() => props.confirmText || t('common.ok'))

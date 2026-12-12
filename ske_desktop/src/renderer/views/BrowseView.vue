@@ -343,7 +343,7 @@ import PromptDialog from '../components/PromptDialog.vue'
 import UploadDialog from '../components/UploadDialog.vue'
 import MoveDialog from '../components/MoveDialog.vue'
 import { activeProfile, toast } from '../state/session.js'
-import { enqueueDownload } from '../state/downloads.js'
+import { enqueueDownload, enqueueFolderDownload } from '../state/downloads.js'
 import { enqueueUploads, prepareUploads, uploads } from '../state/uploads.js'
 import {
   ensureFallback,
@@ -658,41 +658,70 @@ async function download(entry) {
   }
 }
 
-/** Folders have no body to fetch; a locked container failed the key check. */
+/** Folders download as a tree; main walks them because only it holds the names. */
+async function downloadFolder(entry) {
+  try {
+    const res = await enqueueFolderDownload({
+      mode: 'cloud',
+      sessionId: cloud.sessionId,
+      path: entry.path,
+      name: entry.name,
+    })
+    toast(t('files.queuedFolder', { name: entry.name, count: res.queued }), 'ok')
+    if (res.skipped) toast(t('files.skippedLocked', { count: res.skipped }), 'error')
+  } catch (err) {
+    toast(err.message, 'error')
+  }
+}
+
+/** A folder is a target too: it is walked instead of fetched. */
 function isDownloadable(entry) {
-  return !entry.isDir && !entry.locked
+  return !entry.locked
 }
 
 /** Queue a batch one by one: `enqueueDownload` reports failures per file. */
 async function downloadMany(entries) {
-  let added = 0
+  let queued = 0
+  let skipped = 0
   let failure = null
 
   for (const entry of entries) {
     try {
-      await enqueueDownload({
-        mode: 'cloud',
-        sessionId: cloud.sessionId,
-        path: entry.path,
-        name: entry.name,
-      })
-      added += 1
+      if (entry.isDir) {
+        const res = await enqueueFolderDownload({
+          mode: 'cloud',
+          sessionId: cloud.sessionId,
+          path: entry.path,
+          name: entry.name,
+        })
+        queued += res.queued || 0
+        skipped += res.skipped || 0
+      } else {
+        await enqueueDownload({
+          mode: 'cloud',
+          sessionId: cloud.sessionId,
+          path: entry.path,
+          name: entry.name,
+        })
+        queued += 1
+      }
     } catch (err) {
       failure = failure || err
     }
   }
 
-  if (added) toast(t('files.queuedMany', { count: added }), 'ok')
+  if (queued) toast(t('files.queuedMany', { count: queued }), 'ok')
+  if (skipped) toast(t('files.skippedLocked', { count: skipped }), 'error')
   if (failure) toast(failure.message, 'error')
 }
 
 function downloadSelected() {
-  const files = downloadableSelected.value
-  if (!files.length) {
+  const targets = downloadableSelected.value
+  if (!targets.length) {
     toast(t('browse.nothingDownloadable'), 'error')
     return
   }
-  downloadMany(files)
+  downloadMany(targets)
 }
 
 // ── Context menu ──
@@ -744,14 +773,14 @@ function buildMenu(entry, players = []) {
   const targets = marked ? [...selectedEntries.value] : [entry]
 
   if (targets.length > 1) {
-    const files = targets.filter(isDownloadable)
+    const items = targets.filter(isDownloadable)
     return grouped([
       [
         {
-          label: t('files.downloadCount', { count: files.length }),
+          label: t('files.downloadItems', { count: items.length }),
           icon: '⤓',
-          disabled: !files.length,
-          action: () => downloadMany(files),
+          disabled: !items.length,
+          action: () => downloadMany(items),
         },
         {
           label: t('files.moveCount', { count: targets.length }),
@@ -775,7 +804,13 @@ function buildMenu(entry, players = []) {
   // the bottom where a mis-aimed click cannot reach it on the way to something
   // else. Opening is a left click, so the menu carries only the extras.
   const file = []
-  if (!entry.isDir) {
+  if (entry.isDir) {
+    file.push({
+      label: t('files.downloadFolder'),
+      icon: '⤓',
+      action: () => downloadFolder(entry),
+    })
+  } else {
     file.push({
       label: t('files.download'),
       icon: '⤓',

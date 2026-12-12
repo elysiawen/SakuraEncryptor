@@ -15,6 +15,22 @@ export const downloads = reactive({
   loading: false,
 })
 
+/**
+ * Rows the workbench's decrypt panel queued.
+ *
+ * Module scope because the panel unmounts on navigation while the decryption
+ * keeps running in main: the ids are what let it list the same rows again.
+ */
+export const workbenchDecryptIds = new Set()
+
+/**
+ * Containers that are waiting for a folder or a password.
+ *
+ * Same module-scope reason: choosing files is not blocked by an incomplete form,
+ * and those choices must survive a trip to another page.
+ */
+export const workbenchDecryptPending = reactive([])
+
 let unsubscribe = null
 
 export function subscribeDownloads() {
@@ -54,12 +70,72 @@ async function ensureDestDir() {
   return picked.path
 }
 
-export async function enqueueDownload({ mode = 'cloud', sessionId = '', path, name }) {
-  const destDir = await ensureDestDir()
-  const res = await window.ske.downloads.add({ mode, sessionId, path, name, destDir })
+/**
+ * Queue one container for decryption.
+ *
+ * `destDir` and `password` are optional: the library flows take the download
+ * folder and the unlocked session, while the workbench's decrypt panel names its
+ * own folder and password because those containers sit outside any library.
+ */
+export async function enqueueDownload({
+  mode = 'cloud',
+  sessionId = '',
+  path,
+  name,
+  destDir = '',
+  password = '',
+}) {
+  const target = destDir || (await ensureDestDir())
+  const res = await window.ske.downloads.add({
+    mode,
+    sessionId,
+    path,
+    name,
+    destDir: target,
+    password,
+  })
   if (!res?.ok) throw new Error(res?.error || t('errors.enqueueDownloadFailed'))
   if (res.downloads) downloads.items = res.downloads
   return res.download
+}
+
+/**
+ * Queue every file under a folder.
+ *
+ * The walk is a main-process job: only that side can decrypt the names needed
+ * to recurse, so the renderer hands over the folder and gets a count back.
+ */
+export async function enqueueFolderDownload({ mode = 'cloud', sessionId = '', path, name }) {
+  const destDir = await ensureDestDir()
+  const res = await window.ske.downloads.addFolder({ mode, sessionId, path, name, destDir })
+  if (!res?.ok) throw new Error(res?.error || t('errors.enqueueDownloadFailed'))
+  if (res.downloads) downloads.items = res.downloads
+  return res
+}
+
+/**
+ * Queue a container or a folder picked from anywhere on disk.
+ *
+ * The workbench's decrypt panel uses this: it has its own password and folder,
+ * and folder names are decrypted by main because only it can read the tree.
+ */
+export async function enqueueTreeDownload({ path, destDir, password, coverPaths = [] }) {
+  const res = await window.ske.downloads.addTree({ path, destDir, password, coverPaths })
+  if (!res?.ok) throw new Error(res?.error || t('errors.enqueueDownloadFailed'))
+  if (res.downloads) downloads.items = res.downloads
+  return { ids: res.ids || [], queued: res.queued || 0, skipped: res.skipped || 0 }
+}
+
+/**
+ * Ask main which containers carry a preview.
+ *
+ * Header-only on the main side, so this needs no password: the decrypt panel
+ * uses it to decide whether to ask about exporting covers at all.
+ */
+export async function scanContainerCovers(paths = [], password = '') {
+  const res = await window.ske.downloads.scanCovers({ paths, password })
+  if (!res?.ok) throw new Error(res?.error || t('errors.enqueueDownloadFailed'))
+  return res.entries || []
 }
 
 export async function cancelDownload(id) {

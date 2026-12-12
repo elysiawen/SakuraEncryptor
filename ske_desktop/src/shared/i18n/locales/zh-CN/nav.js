@@ -5,11 +5,11 @@
  * as two entries.
  */
 export default {
-  encrypt: '加密工作台',
+  encrypt: '工作台',
   browse: '云端库',
   local: '本地库',
   transfers: '传输',
   settings: '设置',
-  profiles: '云端配置',
+  profiles: '配置',
   diagnostics: '播放诊断',
 }

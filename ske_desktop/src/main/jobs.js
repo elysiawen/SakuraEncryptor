@@ -11,7 +11,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import { t } from './i18n.js'
 import path from 'node:path'
-import { encryptName } from './ske-names.js'
+import { deriveNameKey, encryptName } from './ske-names.js'
 import { mimeFor } from './media-router.js'
 import { encryptFile } from './ske-writer.js'
 import { inspectVideo, isVideoFile } from './streamability.js'
@@ -228,9 +228,11 @@ export class JobQueue {
    * single file: one cover cannot speak for a folder of videos, so a folder job
    * keeps sampling each file.
    */
-  add({ srcPath, destDir, password, nameKey, thumbnails = true, coverPath = null, streamCheck = true }) {
-    if (!srcPath || !destDir) throw new Error(t('errors.srcOrDestMissing'))
-    if (!password) throw new Error(t('errors.noPassword'))
+  add({ srcPath, destDir = '', password = '', nameKey, thumbnails = true, coverPath = null, streamCheck = true }) {
+    // A row may be staged before the folder and password are typed: choosing
+    // sources must never be blocked by an empty form. `start` checks both and
+    // rebuilds the plan once they arrive.
+    if (!srcPath) throw new Error(t('errors.srcOrDestMissing'))
 
     const job = {
       id: crypto.randomBytes(6).toString('hex'),
@@ -239,7 +241,9 @@ export class JobQueue {
       srcPath,
       destDir,
       password,
-      nameKey,
+      // Placeholder key so the scan can name the planned outputs; `start`
+      // re-derives it from the real password and plans again.
+      nameKey: nameKey || deriveNameKey(password || ''),
       thumbnails,
       coverPath,
       /**
@@ -303,6 +307,15 @@ export class JobQueue {
 
   async #scan(job) {
     try {
+      // A re-scan (the folder or password arrived after staging) must not stack
+      // its findings on top of the previous run's.
+      job.streamIssues = []
+      job.probeDone = 0
+      job.probeTotal = 0
+      job.currentFile = ''
+      job.scanFiles = 0
+      job.scanBytes = 0
+
       // Publish discovery progress while the tree is walked. The first pass
       // counts directories so this bar has a denominator from the first frame.
       const plan = await buildPlan(job.srcPath, job.destDir, job.nameKey, ({ files, bytes }) => {
@@ -456,12 +469,43 @@ export class JobQueue {
    * the default is to encrypt as-is, which is what the source already is. That
    * keeps "press encrypt" a single decision instead of a hidden prerequisite.
    */
-  start(id) {
+  /**
+   * Start a job that is waiting in `ready` or `blocked`.
+   *
+   * The form values arrive here as well as at `add`: a row can be staged before
+   * the folder and password are filled, so the ones typed later are the truth.
+   * A changed folder or password invalidates the planned paths, and the plan is
+   * rebuilt before the job joins the queue.
+   */
+  async start(id, { destDir, password } = {}) {
     const job = this.jobs.get(id)
     if (!job) throw new Error(t('errors.jobMissing'))
     if (!['ready', 'blocked'].includes(job.status)) {
       throw new Error(t('errors.jobNotWaiting'))
     }
+
+    let stale = false
+    if (destDir && destDir !== job.destDir) {
+      job.destDir = destDir
+      stale = true
+    }
+    if (password && password !== job.password) {
+      job.password = password
+      job.nameKey = deriveNameKey(password)
+      stale = true
+    }
+    if (!job.destDir) throw new Error(t('errors.needOutputDir'))
+    if (!job.password) throw new Error(t('errors.noPassword'))
+
+    // Re-plan only when the answers changed, or when the first scan could not
+    // run at all (a row staged without a folder).
+    if (stale || !job.plan) {
+      job.status = 'scanning'
+      this.#scheduleEmit()
+      await this.#scan(job)
+      if (!['ready', 'blocked'].includes(job.status)) return this.snapshot()
+    }
+
     if (!job.streamActions) job.streamActions = new Map()
     // Anything the user never answered for is encrypted as-is: the source is
     // already what it is, and doing nothing is always a valid answer.
@@ -476,22 +520,16 @@ export class JobQueue {
   }
 
   /** Start everything that is staged. Returns how many were started. */
-  startAll() {
+  async startAll({ destDir, password } = {}) {
     let started = 0
-    for (const job of this.jobs.values()) {
+    for (const job of [...this.jobs.values()]) {
       if (job.status !== 'ready' && job.status !== 'blocked') continue
-      if (!job.streamActions) job.streamActions = new Map()
-      // Unanswered files are encrypted as-is, same as a single start.
-      for (const issue of job.streamIssues || []) {
-        if (!job.streamActions.has(issue.path)) job.streamActions.set(issue.path, 'encrypt')
+      try {
+        await this.start(job.id, { destDir, password })
+        started += 1
+      } catch {
+        // A row still missing its folder or password stays staged; the rest run.
       }
-      job.status = 'queued'
-      this.pending.push(job)
-      started += 1
-    }
-    if (started) {
-      this.#scheduleEmit()
-      this.#pump()
     }
     return { started, jobs: this.snapshot() }
   }

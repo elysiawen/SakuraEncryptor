@@ -13,7 +13,8 @@ export default {
   selectedCount: '已选 {count} 项',
 
   download: '下载',
-  downloadCount: '下载 {count} 个文件',
+  downloadFolder: '下载文件夹',
+  downloadItems: '下载 {count} 项',
   deleteCount: '删除 {count} 项',
 
   emptyDirTitle: '这个目录是空的',
@@ -46,6 +47,8 @@ export default {
 
   queuedOne: '已加入下载：{name}',
   queuedMany: '已加入下载：{count} 个文件',
+  queuedFolder: '已加入下载：{name}（{count} 个文件）',
+  skippedLocked: '{count} 个加密文件无法解密，已跳过',
   created: '已创建文件夹：{name}',
   renamed: '已重命名为：{name}',
   removedOne: '已删除：{name}',

@@ -13,25 +13,22 @@
  * kept in `userData/upload-payloads`. That row is what lets the next launch
  * send the remaining chunks instead of forgetting the upload entirely.
  *
- * A separate file from `transfers.json` on purpose: that one is history, rows a
+ * A separate table from `transfers` on purpose: that one is history, rows a
  * user can clear. This one is state — a row disappearing from it means the
  * upload was resolved, not that somebody tidied the list.
  *
- * Paths are stored in the clear, like every other file here (see
+ * Paths are stored in the clear, like every other row here (see
  * `transfer-history.js`); no credential is ever written. The server address is
  * not stored either: the profile id is enough to log back in, and a profile
  * that was deleted should make the row unresolvable rather than point the app
  * at some other server.
  */
-import fs from 'node:fs'
-import path from 'node:path'
+import { transaction } from './db.js'
 
-const PENDING_VERSION = 1
-
-/** A hard cap, so a crash loop cannot grow the file without bound. */
+/** A hard cap, so a crash loop cannot grow the table without bound. */
 const DEFAULT_LIMIT = 200
 
-/** Progress changes constantly; the file does not need to. */
+/** Progress changes constantly; the table does not need to. */
 const SAVE_DELAY_MS = 500
 
 function isEntry(value) {
@@ -41,29 +38,29 @@ function isEntry(value) {
 export class PendingUploads {
   /**
    * @param {object} options
-   * @param {string} options.filePath where the JSON lives (`userData/pending-uploads.json`)
+   * @param {import('node:sqlite').DatabaseSync} options.db
    * @param {number} [options.limit]
    */
-  constructor({ filePath, limit = DEFAULT_LIMIT } = {}) {
-    if (!filePath) throw new Error('PendingUploads needs a file path')
-    this.filePath = filePath
+  constructor({ db, limit = DEFAULT_LIMIT } = {}) {
+    if (!db) throw new Error('PendingUploads needs a database')
+    this.db = db
     this.limit = Math.max(1, limit)
     this.records = []
     this.saveTimer = null
   }
 
   async load() {
-    try {
-      const raw = await fs.promises.readFile(this.filePath, 'utf8')
-      const parsed = JSON.parse(raw)
-      const list = Array.isArray(parsed?.records) ? parsed.records : []
-      this.records = list.filter(isEntry)
-    } catch (err) {
-      if (err.code !== 'ENOENT') {
-        console.error(`[pending] cannot read ${this.filePath}:`, err.message)
+    this.records = []
+    for (const row of this.db.prepare('SELECT record FROM pending_uploads ORDER BY updated_at DESC').all()) {
+      try {
+        const entry = JSON.parse(row.record)
+        if (isEntry(entry)) this.records.push(entry)
+      } catch (err) {
+        console.error('[pending] cannot read a row:', err.message)
       }
-      this.records = []
     }
+
+    if (this.records.length > this.limit) this.records.length = this.limit
     return this
   }
 
@@ -107,13 +104,22 @@ export class PendingUploads {
       this.saveTimer = null
     }
 
-    const tmp = `${this.filePath}.tmp`
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
-      fs.writeFileSync(tmp, JSON.stringify({ version: PENDING_VERSION, records: this.records }, null, 2), 'utf8')
-      fs.renameSync(tmp, this.filePath)
+      transaction(this.db, () => {
+        this.db.exec('DELETE FROM pending_uploads')
+        const insert = this.db.prepare(
+          'INSERT INTO pending_uploads (id, updated_at, record) VALUES (?, ?, ?)',
+        )
+        for (const entry of this.records) {
+          insert.run(
+            String(entry.id),
+            Number(entry.updatedAt) || 0,
+            JSON.stringify(entry),
+          )
+        }
+      })
     } catch (err) {
-      console.error(`[pending] cannot write ${this.filePath}:`, err.message)
+      console.error('[pending] cannot write the queue:', err.message)
     }
   }
 }

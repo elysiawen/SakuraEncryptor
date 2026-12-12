@@ -28,6 +28,7 @@ import { getEventListeners } from 'node:events'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { AListClient } from '../src/main/alist.js'
+import { openDatabase } from '../src/main/db.js'
 import { DownloadQueue } from '../src/main/downloads.js'
 import { PendingUploads } from '../src/main/pending-uploads.js'
 import { delay } from '../src/main/remote-client.js'
@@ -389,8 +390,8 @@ try {
   // ── 1. A live upload writes its task id, then clears the row ──
   {
     const { server, base } = await withMock({ progressSteps: [0, 100], drainDelayMs: 0 })
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'live.json') })
-    const history = new TransferHistory({ filePath: path.join(resumeDir, 'live-history.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'live.db')) })
+    const history = new TransferHistory({ db: openDatabase(path.join(resumeDir, 'live-history.db')) })
     await pending.load()
     await history.load()
 
@@ -428,14 +429,14 @@ try {
   // ── 2. Restart: the task is still running, so the queue watches it finish ──
   {
     const { server, state, base } = await withMock({ progressSteps: [0, 40, 100], drainDelayMs: 0 })
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'resume.json') })
-    const history = new TransferHistory({ filePath: path.join(resumeDir, 'resume-history.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'resume.db')) })
+    const history = new TransferHistory({ db: openDatabase(path.join(resumeDir, 'resume-history.db')) })
     await pending.load()
     await history.load()
     pending.upsert(pendingEntry())
     pending.flush()
 
-    const reopened = new PendingUploads({ filePath: path.join(resumeDir, 'resume.json') })
+    const reopened = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'resume.db')) })
     await reopened.load()
     const entries = reopened.entries()
     s.check('重启后读得到待续记录', entries.length === 1 && entries[0].taskId === 't-restored')
@@ -473,8 +474,8 @@ try {
   // ── 3. Restart: the task is gone — say so instead of claiming success ──
   {
     const { server, base } = await withMock({ knownTask: false, drainDelayMs: 0 })
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'gone.json') })
-    const history = new TransferHistory({ filePath: path.join(resumeDir, 'gone-history.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'gone.db')) })
+    const history = new TransferHistory({ db: openDatabase(path.join(resumeDir, 'gone-history.db')) })
     await pending.load()
     await history.load()
     pending.upsert(pendingEntry({ id: 'job-2', taskId: 't-gone' }))
@@ -505,9 +506,9 @@ try {
     await fsp.writeFile(bigPath, '')
     await fsp.truncate(bigPath, 32 * 1024 * 1024 + 1024)
 
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'chunk-live.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'chunk-live.db')) })
     const history = new TransferHistory({
-      filePath: path.join(resumeDir, 'chunk-live-history.json'),
+      db: openDatabase(path.join(resumeDir, 'chunk-live-history.db')),
     })
     await pending.load()
     await history.load()
@@ -552,9 +553,9 @@ try {
     const chunkBytes = Buffer.alloc(96 * 1024, 7)
     await fsp.writeFile(payloadPath, chunkBytes)
 
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'chunk-resume.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'chunk-resume.db')) })
     const history = new TransferHistory({
-      filePath: path.join(resumeDir, 'chunk-resume-history.json'),
+      db: openDatabase(path.join(resumeDir, 'chunk-resume-history.db')),
     })
     await pending.load()
     await history.load()
@@ -593,8 +594,8 @@ try {
 
   // ── 6. A chunk row whose container vanished is reported, not resumed ──
   {
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'chunk-gone.json') })
-    const history = new TransferHistory({ filePath: path.join(resumeDir, 'chunk-gone-history.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'chunk-gone.db')) })
+    const history = new TransferHistory({ db: openDatabase(path.join(resumeDir, 'chunk-gone-history.db')) })
     await pending.load()
     await history.load()
     const entry = pendingEntry({
@@ -626,7 +627,7 @@ try {
     await fsp.writeFile(keptPath, 'kept')
     await fsp.writeFile(orphanPath, 'orphan')
 
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'sweep.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'sweep.db')) })
     await pending.load()
     pending.upsert(
       pendingEntry({
@@ -648,7 +649,7 @@ try {
 
   // ── 8. A row with no task id is not recoverable ──
   {
-    const pending = new PendingUploads({ filePath: path.join(resumeDir, 'notask.json') })
+    const pending = new PendingUploads({ db: openDatabase(path.join(resumeDir, 'notask.db')) })
     await pending.load()
     pending.upsert(pendingEntry({ id: 'job-3', taskId: '' }))
     pending.upsert(pendingEntry({ id: 'job-4', taskId: 't-ok' }))
@@ -660,8 +661,8 @@ try {
 
   // ── 9. File handling: replace, remove, reload, and a corrupt file ──
   {
-    const file = path.join(resumeDir, 'file.json')
-    const pending = new PendingUploads({ filePath: file })
+    const file = path.join(resumeDir, 'file.db')
+    const pending = new PendingUploads({ db: openDatabase(file) })
     await pending.load()
 
     pending.upsert(pendingEntry())
@@ -670,21 +671,21 @@ try {
     s.check('保留的是最新状态', pending.entries()[0].sentBytes === 10)
 
     pending.flush()
-    const reopened = new PendingUploads({ filePath: file })
+    const reopened = new PendingUploads({ db: openDatabase(file) })
     await reopened.load()
     s.check('落盘后能读回', reopened.entries()[0]?.id === 'job-1')
 
     reopened.remove('job-1')
     reopened.flush()
-    const afterRemove = new PendingUploads({ filePath: file })
+    const afterRemove = new PendingUploads({ db: openDatabase(file) })
     await afterRemove.load()
     s.check('移除也会落盘', afterRemove.entries().length === 0)
 
-    // Expected noise: a corrupt table logs `[pending] cannot read ...` and
-    // starts empty. That line is the behaviour under test, not a failure.
-    const corrupt = path.join(resumeDir, 'corrupt.json')
+    // Expected noise: `openDatabase` logs `[db] ... is damaged` and starts from
+    // an empty file. That line is the behaviour under test, not a failure.
+    const corrupt = path.join(resumeDir, 'corrupt.db')
     await fsp.writeFile(corrupt, 'nonsense')
-    const broken = new PendingUploads({ filePath: corrupt })
+    const broken = new PendingUploads({ db: openDatabase(corrupt) })
     await broken.load()
     s.check('损坏的文件不会拖垮启动', broken.entries().length === 0)
   }
@@ -694,7 +695,7 @@ try {
   // the queues on the next launch and cleared from the UI. What breaks without
   // this: a history that grows without bound, a record that resurrects itself
   // into the pending queue, and a corrupt file that takes the launch down.
-  const historyFile = path.join(historyDir, 'transfers.json')
+  const historyFile = path.join(historyDir, 'transfers.db')
 
   function uploadRecord(overrides = {}) {
     return {
@@ -738,7 +739,7 @@ try {
 
   // ── 1. Write, reload, read back ──
   {
-    const history = new TransferHistory({ filePath: historyFile })
+    const history = new TransferHistory({ db: openDatabase(historyFile) })
     await history.load()
 
     history.remember(uploadRecord())
@@ -752,7 +753,7 @@ try {
       ),
     )
 
-    const reopened = new TransferHistory({ filePath: historyFile })
+    const reopened = new TransferHistory({ db: openDatabase(historyFile) })
     await reopened.load()
     s.check('上传记录能读回', reopened.recordsFor('upload').length === 1)
     s.check('下载记录能读回', reopened.recordsFor('download').length === 1)
@@ -765,7 +766,7 @@ try {
 
   // ── 2. Only settled rows are kept ──
   {
-    const history = new TransferHistory({ filePath: path.join(historyDir, 'settled.json') })
+    const history = new TransferHistory({ db: openDatabase(path.join(historyDir, 'settled.db')) })
     await history.load()
     history.remember(uploadRecord({ id: 'run', status: 'running' }))
     history.remember(uploadRecord({ id: 'queue', status: 'queued' }))
@@ -778,7 +779,7 @@ try {
 
   // ── 3. Same id replaces instead of duplicating ──
   {
-    const history = new TransferHistory({ filePath: path.join(historyDir, 'replace.json') })
+    const history = new TransferHistory({ db: openDatabase(path.join(historyDir, 'replace.db')) })
     await history.load()
     history.remember(uploadRecord())
     history.remember(uploadRecord({ status: 'failed', error: 'later' }))
@@ -789,7 +790,7 @@ try {
   // ── 4. Row cap keeps the newest ──
   {
     const history = new TransferHistory({
-      filePath: path.join(historyDir, 'limit.json'),
+      db: openDatabase(path.join(historyDir, 'limit.db')),
       limit: 3,
     })
     await history.load()
@@ -806,30 +807,30 @@ try {
 
   // ── 5. Corrupt file does not take the launch down ──
   {
-    const corruptPath = path.join(historyDir, 'corrupt.json')
+    const corruptPath = path.join(historyDir, 'corrupt.db')
     await fsp.writeFile(corruptPath, '{ not json')
-    const history = new TransferHistory({ filePath: corruptPath })
+    const history = new TransferHistory({ db: openDatabase(corruptPath) })
     await history.load()
     s.check('损坏的文件被忽略', history.records.length === 0)
-    // The backup is the whole point: a corrupt file is kept aside, not dropped.
+    // The backup is the whole point: a damaged file is moved aside, not dropped.
     const files = await fsp.readdir(historyDir)
     s.check(
       '损坏的文件留了备份',
-      files.some((name) => name.startsWith('corrupt.json.corrupt-')),
+      files.some((name) => name.startsWith('corrupt.db.corrupt-')),
       files.join(','),
     )
   }
 
   // ── 6. The queues restore rows and clear them from the file ──
   {
-    const queuePath = path.join(historyDir, 'queue.json')
-    const history = new TransferHistory({ filePath: queuePath })
+    const queuePath = path.join(historyDir, 'queue.db')
+    const history = new TransferHistory({ db: openDatabase(queuePath) })
     await history.load()
     history.remember(uploadRecord())
     history.remember(downloadRecord())
     history.flush()
 
-    const loaded = new TransferHistory({ filePath: queuePath })
+    const loaded = new TransferHistory({ db: openDatabase(queuePath) })
     await loaded.load()
 
     const uploads = new UploadQueue({ cloud: {}, history: loaded })
@@ -849,7 +850,7 @@ try {
     uploads.clearFinished()
     s.check('清空界面同时清空内存', uploads.snapshot().length === 0)
 
-    const afterUploadClear = new TransferHistory({ filePath: queuePath })
+    const afterUploadClear = new TransferHistory({ db: openDatabase(queuePath) })
     await afterUploadClear.load()
     s.check(
       '清空上传不会动下载记录',
@@ -861,15 +862,15 @@ try {
     downloads.clearFinished()
     s.check('下载也能清空', downloads.snapshot().length === 0)
 
-    const afterClear = new TransferHistory({ filePath: queuePath })
+    const afterClear = new TransferHistory({ db: openDatabase(queuePath) })
     await afterClear.load()
     s.check('清空界面同时清空磁盘', afterClear.records.length === 0, `count=${afterClear.records.length}`)
   }
 
   // ── 7. Quitting seals the file ──
   {
-    const stopPath = path.join(historyDir, 'stop.json')
-    const history = new TransferHistory({ filePath: stopPath })
+    const stopPath = path.join(historyDir, 'stop.db')
+    const history = new TransferHistory({ db: openDatabase(stopPath) })
     await history.load()
 
     // Recorded, but the debounced write has not run yet — exactly the window a
@@ -879,7 +880,7 @@ try {
     // Everything after is this quit cancelling the queues.
     history.remember(downloadRecord({ id: 'cancelled-by-quit', status: 'cancelled' }))
 
-    const reopened = new TransferHistory({ filePath: stopPath })
+    const reopened = new TransferHistory({ db: openDatabase(stopPath) })
     await reopened.load()
     s.check(
       '退出前刚完成的记录已落盘',
@@ -895,8 +896,8 @@ try {
 
   // ── 8. One row at a time: the record alone, or the file with it ──
   {
-    const rowPath = path.join(historyDir, 'row.json')
-    const history = new TransferHistory({ filePath: rowPath })
+    const rowPath = path.join(historyDir, 'row.db')
+    const history = new TransferHistory({ db: openDatabase(rowPath) })
     await history.load()
 
     const downloaded = path.join(historyDir, 'downloaded.mp4')

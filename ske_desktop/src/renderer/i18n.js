@@ -7,7 +7,7 @@
  * file, which is the part that actually matters for maintenance.
  *
  * Locale state has two sources, exactly like the theme: `localStorage` paints
- * the first frame in the right language, `settings.json` is authoritative. The
+ * the first frame in the right language, the stored settings are authoritative. The
  * player window boots from the same cache, so both windows agree before either
  * has talked to the main process.
  */

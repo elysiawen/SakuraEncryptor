@@ -4,10 +4,11 @@ import vue from '@vitejs/plugin-vue'
 
 const entry = (file) => fileURLToPath(new URL(file, import.meta.url))
 
-// Two entries, on purpose:
+// Three entries, on purpose:
 //   index.html — the shell (sidebar, library, mini player)
 //   stage.html — the player window for video and images
-// The player window must not boot the shell, so it cannot be a route of the SPA.
+//   open.html  — the window a `.ske` from the OS opens in (password, then player)
+// A player window must not boot the shell, so these cannot be routes of the SPA.
 export default defineConfig({
   root: 'src/renderer',
   base: './',
@@ -19,6 +20,7 @@ export default defineConfig({
       input: {
         shell: entry('./src/renderer/index.html'),
         stage: entry('./src/renderer/stage.html'),
+        open: entry('./src/renderer/open.html'),
       },
     },
   },

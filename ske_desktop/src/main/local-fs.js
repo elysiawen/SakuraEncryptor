@@ -10,7 +10,9 @@
  */
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { t } from './i18n.js'
+import { sealSecret, unsealSecret } from './storage.js'
 import {
   checkName,
   decryptStoredName,
@@ -35,6 +37,11 @@ function samePath(a, b) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
+/** Config ids only ever need to be unique inside this file. */
+function newId() {
+  return crypto.randomBytes(6).toString('base64url')
+}
+
 function kindOf(name, ext) {
   const lower = ext || name.slice(name.lastIndexOf('.') + 1).toLowerCase()
   if (VIDEO.has(lower)) return 'video'
@@ -44,14 +51,57 @@ function kindOf(name, ext) {
 }
 
 export class LocalLibrary {
-  constructor() {
+  /**
+   * @param {object} [options]
+   * @param {object[]} [options.libraries] Configured folders, an earlier run's list.
+   * @param {string} [options.activeId] Which of them was open last.
+   * @param {(libraries: object[], activeId: string) => void} [options.onLibrariesChange]
+   *   Persists the list; the caller owns the settings write.
+   */
+  constructor({ libraries = [], activeId = '', onLibrariesChange = null } = {}) {
     this.root = ''
     this.password = ''
     this.nameKey = null
+    /**
+     * One config per folder: its own directory and its own password.
+     *
+     * A library is not a single disk — someone may keep containers in a folder
+     * on C:, another on D:, each with a different password. This is the local
+     * counterpart of a cloud profile, and `activeId` is the one being browsed.
+     */
+    this.libraries = Array.isArray(libraries) ? libraries : []
+    this.activeId = activeId || ''
+    this.onLibrariesChange = onLibrariesChange
     // plainPath -> absolute path. Same reason as the cloud service: a folder on
     // disk is a bare token while a file is `token.ske`, so re-encrypting a plain
     // path cannot reconstruct an existing path on its own.
     this.pathIndex = new Map()
+
+    const active = this.libraries.find((item) => item.id === this.activeId)
+    if (!active && this.libraries.length) this.activeId = this.libraries[0].id
+    this.setRoot(active?.root || this.libraries[0]?.root || '')
+  }
+
+  /**
+   * Adopt the saved configs once settings have actually been read.
+   *
+   * This service is constructed before `storage.load()` runs, so the constructor
+   * cannot see them. Seeding here is what stops a fresh process from saving its
+   * empty list over the user's configs on the first change.
+   */
+  hydrate({ libraries = [], activeId = '' } = {}) {
+    // Secrets come from the settings file, which an older build or a hand edit
+    // may have written without them.
+    this.libraries = (Array.isArray(libraries) ? libraries : []).map((item) => ({
+      ...item,
+      secrets: item.secrets || {},
+    }))
+    this.activeId = activeId || ''
+    const active = this.libraries.find((item) => item.id === this.activeId)
+    if (!active) this.activeId = this.libraries[0]?.id || ''
+    const root = this.libraries.find((item) => item.id === this.activeId)?.root || ''
+    this.setRoot(root)
+    return this.status()
   }
 
   /** Remember the local password for this session (never persisted to disk). */
@@ -62,11 +112,26 @@ export class LocalLibrary {
     return { unlocked: true }
   }
 
+  /**
+   * Open the active config with its remembered password.
+   *
+   * Called once the app is ready rather than from the constructor: safeStorage
+   * cannot unseal anything before that, and a config the user chose to remember
+   * should not ask again just because the app restarted.
+   */
+  restore() {
+    const active = this.libraries.find((item) => item.id === this.activeId)
+    const password = unsealSecret(active?.secrets?.password)
+    if (password) this.unlock(password)
+    return this.status()
+  }
+
   lock() {
     this.password = ''
     this.nameKey = null
-    this.root = ''
     this.pathIndex.clear()
+    // The config stays selected: unlocking again should land back in the folder
+    // the user was browsing, not at an empty picker.
     return { unlocked: false }
   }
 
@@ -74,6 +139,7 @@ export class LocalLibrary {
     return !!this.nameKey
   }
 
+  /** Activate one folder; the caller has usually just selected its config. */
   setRoot(dir) {
     this.root = dir ? path.resolve(dir) : ''
     this.pathIndex.clear()
@@ -81,7 +147,162 @@ export class LocalLibrary {
   }
 
   status() {
-    return { unlocked: this.unlocked, root: this.root }
+    return {
+      unlocked: this.unlocked,
+      root: this.root,
+      activeId: this.activeId,
+      libraries: this.libraries.map((item) => ({
+        id: item.id,
+        name: item.name || '',
+        root: item.root || '',
+        remember: !!item.remember,
+        hasPassword: !!item.secrets?.password,
+        // The keychain may be unavailable; the card says so rather than
+        // implying the password is properly protected.
+        insecure: !!item.secrets?.password?.insecure,
+      })),
+    }
+  }
+
+  /**
+   * Create or update a config from the profiles page.
+   *
+   * Editing keeps the id, so a config stays selected while its name, folder or
+   * password changes. Without an id this is a new config, and a folder that
+   * already has one is refused rather than silently rewriting its password.
+   */
+  saveLibrary({ id = '', name = '', root = '', password = '', remember = true } = {}) {
+    if (!root) throw new Error(t('errors.noRoot'))
+    const dir = path.resolve(String(root))
+
+    let library = null
+    if (id) {
+      library = this.libraries.find((item) => item.id === id)
+      if (!library) throw new Error(t('errors.libraryMissing'))
+    }
+
+    // A folder is one config: neither a second row for it nor moving another
+    // config onto it is allowed.
+    if (this.libraries.some((item) => item !== library && samePath(item.root, dir))) {
+      throw new Error(t('errors.libraryDuplicate'))
+    }
+
+    if (!library) {
+      library = { id: newId(), secrets: {} }
+      this.libraries.push(library)
+    }
+
+    library.root = dir
+    library.name = String(name || '').trim() || path.basename(dir) || dir
+    library.remember = remember !== false
+    if (password) {
+      // Opening it now is not a promise to store it: that is the checkbox.
+      if (library.remember) library.secrets.password = sealSecret(password)
+      else delete library.secrets.password
+    } else if (!library.remember) {
+      // Turning "remember" off drops the stored secret even without a new one.
+      delete library.secrets.password
+    }
+
+    // Only the config being browsed may touch the session password: it is a
+    // single key, and handing it another folder's password would decrypt nothing.
+    if (!this.activeId || library.id === this.activeId) {
+      this.activeId = library.id
+      this.setRoot(dir)
+      if (password) {
+        this.password = password
+        this.nameKey = deriveNameKey(password)
+      }
+    }
+
+    this.#save()
+    return this.status()
+  }
+
+  /**
+   * Switch to another config.
+   *
+   * A remembered password opens it straight away; one the user chose not to
+   * store leaves the session locked, and the page asks for it.
+   */
+  selectLibrary(id) {
+    const library = this.libraries.find((item) => item.id === id)
+    if (!library) throw new Error(t('errors.libraryMissing'))
+
+    this.activeId = library.id
+    this.setRoot(library.root)
+    const password = unsealSecret(library.secrets?.password)
+    if (password) this.unlock(password)
+    else {
+      this.password = ''
+      this.nameKey = null
+    }
+
+    this.#save()
+    return this.status()
+  }
+
+  /** Forget a config. Files on disk are untouched; only the list changes. */
+  removeLibrary(id) {
+    const before = this.libraries.length
+    this.libraries = this.libraries.filter((item) => item.id !== id)
+    if (this.libraries.length === before) return this.status()
+
+    if (this.activeId === id) {
+      const next = this.libraries[0] || null
+      this.activeId = next?.id || ''
+      this.setRoot(next?.root || '')
+      // The session key belonged to the deleted config: opening another folder
+      // with it would decrypt nothing, so fall back to its remembered password
+      // or ask again.
+      const password = unsealSecret(next?.secrets?.password)
+      if (password) this.unlock(password)
+      else {
+        this.password = ''
+        this.nameKey = null
+      }
+    }
+    this.#save()
+    return this.status()
+  }
+
+  /**
+   * Open the folder a `.ske` came from, adding it as a config the first time.
+   *
+   * Its password was typed in the opener window, so it is used for this session
+   * only: a double-click is not the place to decide to remember one.
+   */
+  openRoot(dir) {
+    const root = path.resolve(String(dir))
+    const library = this.libraries.find((item) => samePath(item.root, root))
+    if (library) {
+      this.activeId = library.id
+      this.setRoot(library.root)
+      this.#save()
+      return this.status()
+    }
+
+    // The folder of a double-clicked container joins the list, but nothing is
+    // remembered for it: the password typed in the opener lives for this session.
+    const created = {
+      id: newId(),
+      root,
+      name: path.basename(root) || root,
+      remember: false,
+      secrets: {},
+    }
+    this.libraries.push(created)
+    this.activeId = created.id
+    this.setRoot(root)
+    this.#save()
+    return this.status()
+  }
+
+  #save() {
+    this.onLibrariesChange?.(
+      this.libraries.map((item) => ({ ...item })),
+      this.activeId,
+    )
   }
 
   /**

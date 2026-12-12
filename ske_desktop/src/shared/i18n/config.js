@@ -18,7 +18,7 @@ export const LOCALES = [
 /** Fallback when the active locale is missing a key, and when nothing else matches. */
 export const DEFAULT_LOCALE = 'zh-CN'
 
-/** Stored in settings.json when the UI should follow the OS language. */
+/** Stored in the language setting when the UI should follow the OS. */
 export const LANGUAGE_AUTO = 'auto'
 
 export const localeCodes = LOCALES.map((entry) => entry.code)

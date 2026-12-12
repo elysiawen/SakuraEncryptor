@@ -35,6 +35,10 @@ const here = path.dirname(fileURLToPath(import.meta.url))
  *   `manual`   — needs a `.ske` file and password on the command line; kept for
  *                debugging a specific container, not part of the suite
  *
+ * `flags` are passed to the runtime before the script. Only the transfer suite
+ * needs any: it opens a real database through `node:sqlite`, which is behind
+ * `--experimental-sqlite` on Node 22 (Electron's own Node has it on already).
+ *
  * Electron and manual suites are opt-in: the first group opens windows and the
  * second cannot run unattended at all, so neither belongs in the fast set that
  * is worth running on every change.
@@ -55,7 +59,7 @@ const SUITES = [
   { name: 'crypto', script: 'verify-crypto.mjs', runner: 'node' },
   { name: 'encrypt', script: 'verify-encrypt.mjs', runner: 'node' },
   { name: 'transcode', script: 'verify-transcode.mjs', runner: 'node' },
-  { name: 'transfer', script: 'verify-transfer.mjs', runner: 'node' },
+  { name: 'transfer', script: 'verify-transfer.mjs', runner: 'node', flags: ['--experimental-sqlite'] },
   { name: 'i18n', script: 'i18n-audit.mjs', runner: 'node' },
   { name: 'app', script: 'verify-app.mjs', runner: 'electron' },
   { name: 'seek-judgement', script: 'verify-seek-judgement.cjs', runner: 'electron' },
@@ -93,7 +97,7 @@ function runOne(suite, electronPath) {
   delete env.ELECTRON_RUN_AS_NODE
 
   return new Promise((resolve) => {
-    const child = spawn(command, [path.join(here, suite.script)], {
+    const child = spawn(command, [...(suite.flags || []), path.join(here, suite.script)], {
       cwd: path.join(here, '..'),
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

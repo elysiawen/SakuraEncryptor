@@ -5,18 +5,34 @@
  */
 export default {
   unlockTitle: 'Unlock the local library',
-  unlockDesc: 'Local files use their own password, unrelated to cloud profiles. It is kept in memory only, so you enter it again after a restart.',
+  unlockDesc: 'Local files use the password of this config, unrelated to cloud profiles. A config without a saved password asks for it every time.',
   passwordPlaceholder: 'Local encryption password',
   verifying: 'Verifying…',
   unlock: 'Unlock',
+  manageConfigs: 'Configs',
+
+  openFileTitle: 'Open encrypted file',
+  openFileDesc: 'Enter its password to see what the file holds, then choose whether to open or decrypt it.',
+
+  typeVideo: 'Video',
+  typeAudio: 'Audio',
+  typeImage: 'Image',
+  typeOther: 'Other file',
+  openAction: 'Open',
+  decryptAction: 'Decrypt',
+  revealOutput: 'Show in folder',
+  decryptQueued: 'Queued for decryption…',
+  decrypting: 'Decrypting {percent}%',
+  decryptedTo: 'Decrypted to {path}',
 
   noRoot: 'No folder chosen',
-  pickDir: 'Choose folder',
   lock: 'Lock',
 
-  emptyRootTitle: 'Choose a local folder',
-  emptyRootDesc: 'Reads encrypted and plain files straight off the disk; no upload, no browser permission.',
-  emptyRootAction: 'Choose folder',
+  rememberPassword: 'Remember password (saved in the OS keychain)',
+
+  emptyRootTitle: 'No local configs yet',
+  emptyRootDesc: 'Create a config for a local folder on the profiles page, then browse, play and decrypt its files here.',
+  emptyRootAction: 'Add on the profiles page',
   readFailed: 'Could not read the folder',
   emptyDirDesc: 'Encrypt files into it with the workbench and they show up here.',
 
@@ -27,7 +43,6 @@ export default {
 
   notFound: 'Could not find {file} in this folder',
   unlocked: 'Local library unlocked',
-  needUnlock: 'Unlock the local library first',
   lockedToast: 'Local library locked',
   decryptFailed: 'This file cannot be decrypted; check the password',
   unsupported: 'This file type cannot be played yet',

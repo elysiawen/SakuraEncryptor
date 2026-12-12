@@ -81,7 +81,6 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import AppSidebar from './components/AppSidebar.vue'
 import LockScreen from './components/LockScreen.vue'
 import TitleBar from './components/TitleBar.vue'
@@ -109,25 +108,13 @@ import { subscribeUploads } from './state/uploads.js'
 import { cloud } from './state/cloud.js'
 import { local } from './state/local.js'
 
-const router = useRouter()
 const audioEl = ref(null)
 
 /** Any blocking I/O in the current view feeds the top bar. */
 const busy = computed(
   () => cloud.loading || cloud.connecting || local.loading || downloads.loading,
 )
-let offOpenFile = null
 let offCommand = null
-
-// A `.ske` opened from the OS becomes a local-library visit. The view waits for
-// the library to be unlocked before it plays anything.
-function onOpenFile(payload) {
-  if (!payload?.path) return
-  router.push({
-    path: '/local',
-    query: { root: payload.dir || '', file: payload.name || '' },
-  })
-}
 
 // Locking must also stop the stream: otherwise audio keeps playing behind the
 // lock screen and the main process keeps a decrypted block cache alive.
@@ -324,11 +311,9 @@ onMounted(() => {
   // download page, so the subscription lives at the shell level.
   subscribeDownloads()
   subscribeUploads()
-  offOpenFile = window.ske?.app?.onOpenFile?.(onOpenFile) ?? null
 })
 
 onUnmounted(() => {
-  offOpenFile?.()
   offCommand?.()
   detachAudio(audioEl.value)
   unbindMediaSession()

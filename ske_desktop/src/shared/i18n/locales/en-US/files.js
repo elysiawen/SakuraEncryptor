@@ -13,7 +13,8 @@ export default {
   selectedCount: '{count} selected',
 
   download: 'Download',
-  downloadCount: 'Download {count} files',
+  downloadFolder: 'Download folder',
+  downloadItems: 'Download {count} items',
   deleteCount: 'Delete {count} items',
 
   emptyDirTitle: 'This folder is empty',
@@ -46,6 +47,8 @@ export default {
 
   queuedOne: 'Queued for download: {name}',
   queuedMany: 'Queued {count} files for download',
+  queuedFolder: 'Queued folder {name}: {count} files',
+  skippedLocked: '{count} encrypted files could not be decrypted and were skipped',
   created: 'Folder created: {name}',
   renamed: 'Renamed to: {name}',
   removedOne: 'Deleted: {name}',

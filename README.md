@@ -1,76 +1,65 @@
 # Sakura Encryptor 🌸
 
-**Sakura Encryptor** (原 SKV-Shield) 是一套完整的 **零知识（Zero-Knowledge）** 隐私保护方案，专门用于个人云端媒体文件的极速加密与跨设备无感播放。
+**Sakura Encryptor** is a complete **Zero-Knowledge** privacy solution designed for fast encryption and seamless cross-device playback of personal cloud media files.
 
-通过这套系统，你可以将私密的视频、音频和图片文件加密后存储在 AList、OpenList 或任何 WebDAV 服务上，并在浏览器、安卓设备或桌面应用上实现流畅的实时解密播放，而无需担心服务器泄露你的数据或密码。
+With this system, you can encrypt private videos, audio, and image files and store them on AList, OpenList or any WebDAV service, then enjoy smooth real-time decrypted playback in the browser, on Android, or in the desktop app — without worrying about the server exposing your data or passwords.
 
-> 🇬🇧 [English README](README_EN.md)
-
----
-
-## ✨ 核心特性
-
-- **🛡️ 纯前端零知识架构**：密码永远不离本地，解密过程 100% 在浏览器内完成，服务端仅作为静态代理。
-- **⚡ 极速实时流解密**：基于 Service Worker 和 Web Crypto API，支持视频任意跳进度（Seek），即点即播。
-- **🎵 沉浸式音乐体验**：专属黑胶唱片播放界面，支持动态环境光效及 ID3 专辑封面自动提取。
-- **🖼️ 图片浏览**：支持常见图片格式的实时解密查看，可旋转、缩放与前后翻页；图集还能切到「条漫」连续阅读，滚动时工具栏自动隐藏。
-- **📋 播放列表**：音乐、视频、图片播放页均支持文件夹内同类型文件的播放列表，可快速切换、自动播放下一首。
-- **📊 实时性能监控**：在播放页集成 FPS、丢帧率、解密延迟、网速及缓存命中率的实时监控。
-- **💾 智能离线缓存**：Service Worker 2.0 级块缓存（LRU），显著降低网络流量消耗，解决流量放大问题。
-- **🧩 双云端后端**：云端配置可建 AList 或 OpenList（AList 的社区分支，`/api` 协议一致，三端都能选）；OpenList 还支持分片上传，超大加密文件不会卡在单次请求体积上限。
-- **🏠 内置服务器**：不想接任何外部服务时，两端都能在本机跑一个 AList 或 OpenList。安卓的 `openlist` 变体把 OpenList 编进应用进程，靠前台通知保活；桌面端在「设置 → 内置服务器」里选后端、一键下载并启动。服务器只监听 `127.0.0.1`，文件留在本机，端口、管理员账号与挂载目录都能在应用内改。
-- **📱 安卓客户端**：Kotlin + Jetpack Compose 原生应用，支持本地文件加解密、AList / OpenList 云端目录浏览，以及边下边解密的流式播放；解密缓存可关，锁定即清空。
-- **🖥️ 桌面客户端**：Electron + Vue 3，把云端库、本地库、加密工作台与传输队列放进同一个窗口；本地库用一套独立密码直接读取磁盘，无需上传；两个文件库都支持多选模式批量下载与删除，并带启动锁、托盘与 `.ske` 文件关联。
-- **🔐 应用启动锁**：启动时可要求启动密码，并可叠加 TOTP 令牌与指纹 / 面容；勾选的验证方式按「全部通过」或「任一通过」组合，先通过的方式会被记住，验证顺序随你。TOTP 密钥以 Android Keystore 密封保存，绑定前必须用验证器当场生成的验证码确认。
-- **🗂️ 缓存管理**：缩略图缓存、解密媒体块缓存与派生密钥记忆可分别开关，前两者还能设定容量上限，超限按最久未用淘汰。
-- **🔒 工业级加密**：采用 AES-256-GCM 认证加密与 PBKDF2 (100,000 迭代) 密钥导出。
+> 🇨🇳 [中文](README_ZH.md)
 
 ---
 
-## 📦 项目结构
+## ✨ Key Features
 
-- **`ske_cli/`**：Python 编写的桌面客户端。负责本地文件的极速加密。
-- **`ske_web/`**：Vue 3 + Service Worker 驱动的在线播放站。负责云端文件的实时流解密播放。
-- **`ske_desktop/`**：Electron + Vue 3 桌面客户端。云端库、本地库、加密工作台与传输队列合一，自带启动锁、托盘与可选的本地服务器（运行时下载 AList / OpenList，见 `src/main/embedded/`）。
-- **`ske_android/`**：Kotlin + Jetpack Compose 安卓客户端。支持本地加解密、AList / OpenList 云端浏览与流式解密播放；`openlist-lib/` 用 gomobile 把 OpenList 编译成 AAR，供「内置服务器」使用。
-- **`ske_extension/`**：Chrome 扩展（Sakura Encryptor 跨域小助手）。为指定网盘的跨域响应补上 `Access-Control-Allow-Origin`，让 Web 端能直接读取不支持 CORS 的网盘。
-- **`tests/`**：加密一致性与流式判据的测试。`pytest tests` 跑全部，其中 `test_streamability.py` 会把同一批视频跑过 Python 与桌面端两套判据并比对，任何分歧都失败。
+- **🛡️ Zero-Knowledge Frontend Architecture** — Passwords never leave your device. Decryption happens 100% in the browser; the server acts only as a static proxy.
+- **⚡ Real-Time Streaming Decryption** — Built on Service Worker and Web Crypto API. Supports arbitrary seeking in videos with instant playback.
+- **🎵 Immersive Music Player** — Dedicated vinyl disc UI with dynamic ambient lighting and automatic ID3 album art extraction.
+- **🖼️ Image Viewer** — Real-time decryption and display of common image formats with rotation, zoom and previous/next navigation; a gallery can switch to a continuous "comic" strip whose toolbar hides itself while you scroll.
+- **📋 Playlist** — Music, video, and image players all support folder-based playlists with the same media type. Quickly switch tracks and auto-play the next item.
+- **📊 Real-Time Performance Monitor** — Integrated FPS, frame drops, decryption latency, network speed, and cache hit rate display on the playback page.
+- **💾 Smart Offline Caching** — Service Worker 2.0 block-level caching (LRU) significantly reduces network traffic and solves the bandwidth amplification problem.
+- **🧩 Two Cloud Backends** — A profile can talk to AList or OpenList (a community fork that keeps the same `/api` surface), on any of the three clients; OpenList additionally accepts chunked uploads, so very large encrypted containers never hit a single-request size limit.
+- **🏠 Built-in Server** — With no external service around, either client can run AList or OpenList locally. The Android `openlist` flavor compiles OpenList into the app process and keeps it awake with a foreground notification; the desktop app downloads that platform's build from *Settings → Built-in server* and starts it on demand. Both bind `127.0.0.1` only, keep files on this machine, and expose the port, the admin account and the mounted folders in the UI.
+- **📱 Android Client** — Native Kotlin + Jetpack Compose app with local encrypt/decrypt, AList / OpenList cloud browsing, and streaming decryption playback; its decrypted caches are optional and wiped when the vault locks.
+- **🖥️ Desktop Client** — Electron + Vue 3, bringing the cloud library, local library, encryption workbench and transfer queue into one window. The local library reads the disk directly behind its own password — no uploads — and both libraries support a multi-select mode for batch download and delete, alongside an app lock, tray and `.ske` file association.
+- **🔐 App Lock** — A launch passphrase, optionally combined with a TOTP token and fingerprint/face. The ticked methods can demand all of them or any one, and each proof is remembered as it passes, so the order is up to you. The TOTP secret is sealed with the Android Keystore and must be confirmed with a live code before it is stored.
+- **🗂️ Cache Controls** — The thumbnail cache, the decrypted media-block cache and the derived-key memo can each be switched off; the first two also take a size budget with least-recently-used eviction.
+- **🔒 Industrial-Grade Encryption** — AES-256-GCM authenticated encryption with PBKDF2 (100,000 iterations) key derivation.
 
 ---
 
-## 🚀 快速开始
+## 📦 Project Structure
 
-### 1. 本地加密 (CLI)
+- **`ske_cli/`** — Python desktop client for fast local file encryption.
+- **`ske_web/`** — Vue 3 + Service Worker powered web player for real-time streaming decryption and playback of cloud files.
+- **`ske_desktop/`** — Electron + Vue 3 desktop client: cloud library, local library, encryption workbench and transfer queue in one window, with an app lock, tray, and an optional local server (downloads AList / OpenList at runtime, see `src/main/embedded/`).
+- **`ske_android/`** — Kotlin + Jetpack Compose Android client with local encryption, AList / OpenList browsing and streaming decryption playback; `openlist-lib/` builds OpenList into an AAR with gomobile for the embedded server.
+- **`ske_extension/`** — Chrome extension (Sakura Encryptor CORS Helper) that adds `Access-Control-Allow-Origin` to the drives you whitelist, so the web client can read drives that ship no CORS headers.
+- **`tests/`** — Comprehensive encryption consistency test suite.
 
-确保已安装 Python 3.10+。
+---
+
+## 🚀 Quick Start
+
+### 1. Local Encryption (CLI)
+
+Requires Python 3.10+.
 
 ```bash
-pip install .          # 安装后提供 ske / ske-gui 命令
+pip install .          # installs the ske / ske-gui commands
 
-# 加密单个文件或整个目录
+# Encrypt a single file or a whole directory
 ske encrypt -i "my_video.mp4" -o ./encrypted -p "your-password"
-ske encrypt -i ./videos -o ./encrypted -p "your-password" -r   # -r 将源文件夹名一并纳入加密树
+ske encrypt -i ./videos -o ./encrypted -p "your-password" -r   # -r also encrypts the source folder name
 
-# 用指定图片作为封面，替代自动抽取的预览帧（仅单个文件）
-ske encrypt -i "my_video.mp4" -o ./encrypted -p "your-password" -c ./cover.jpg
-
-# 跳过加密前的流式播放检查，或遇到问题时直接继续
-ske encrypt -i ./videos -o ./encrypted -p "your-password" --no-check-stream
-ske encrypt -i "movie.mkv" -o ./encrypted -p "your-password" -y
-
-# 解密还原
+# Decrypt back
 ske decrypt -i ./encrypted -o ./restored -p "your-password"
 ```
 
-也可以用 `python -m ske_cli ...` 调用；图形界面（支持拖拽）运行 `ske-gui`。
+You can also run `python -m ske_cli ...`; the drag-and-drop GUI is `ske-gui`.
 
-图形界面里同样可以给单个文件指定封面：「文件模式」页的「封面」一行选一张图片即可，留空则按自动抽帧处理。目录任务在桌面端可以逐个文件指定封面，其余客户端逐个抽帧。
+### 2. Web Playback (Web)
 
-**加密前会检查视频能否在线播放。** 容器最终是给浏览器流式播放的，所以不能播放的文件在加密前就会提示原因（容器/编码不支持、分片 MP4、关键帧间隔过长），单文件询问是否继续，目录则列出清单后照常加密。判据与桌面端完全一致——`tests/test_streamability.py` 会把同一批文件跑过两边的实现，任何分歧都会让测试失败。目录任务不做逐文件询问，`--no-check-stream` 可整体关闭。
-
-### 2. 在线播放 (Web)
-
-确保已安装 Node.js。
+Requires Node.js.
 
 ```bash
 cd ske_web
@@ -78,142 +67,108 @@ npm install
 npm run dev
 ```
 
-1.  打开浏览器访问 `http://localhost:5173`。
-2.  选择「AList 云端」或「OpenList 云端」，输入服务器地址、账号与密码（启用两步验证时会再要一次验证码）。
-3.  点击加密文件，输入加密时设置的密码。
-4.  开始享受私密播放！
+1. Open `http://localhost:5173` in your browser.
+2. Pick the *AList* or *OpenList* tab and enter the server address, account and password (a one-time code is asked for when 2FA is on).
+3. Click an encrypted file and enter the password used during encryption.
+4. Enjoy private playback!
 
-> 只想看本机文件时切到「本地」标签，选一个文件夹即可在浏览器内解密播放，不需要上传到任何服务器。
+> To play files straight off this machine, switch to the *Local* tab and pick a folder — everything is decrypted in the browser, nothing is uploaded.
 
-> Web 端由 Service Worker 直接向网盘发起跨域请求来解密，因此网盘直链必须允许 CORS。遇到不放开跨域的网盘（浏览器只会报 `Failed to fetch`），界面会提示具体原因，并把该域名推给浏览器扩展 `ske_extension/`（Sakura Encryptor 跨域小助手）；装上扩展并添加该域名后刷新即可正常解密，未安装扩展时可改用桌面 / 安卓客户端浏览该网盘。
+> The web client fetches cloud files directly from the browser (through a Service Worker), so the drive's direct links have to send CORS headers. When a drive refuses — the browser only reports `Failed to fetch` — the UI names the reason and hands that host to the helper extension in `ske_extension/` (Sakura Encryptor CORS Helper); once it is installed and the host added, a refresh is enough. Without the extension, use the desktop or Android client for that drive.
 
-### 3. 桌面客户端 (Desktop)
+### 3. Desktop Client (Desktop)
 
-需要 Node.js 18+ 与 npm。
+Requires Node.js 18+ and npm.
 
 ```bash
 cd ske_desktop
 npm install
-npm run dev      # 开发模式：Vite + Electron，改前端代码即时生效
-npm run build    # 生产构建，输出到仓库根目录 out/renderer
-npm start        # 运行已构建的应用
+npm run dev      # Vite + Electron with hot reload
+npm run build    # production build into the repository's out/renderer
+npm start        # run the built app
 ```
 
-应用启动后无需任何账号，四个页面覆盖全部工作流：
+The app opens straight into the main UI — no account required — with pages covering the whole workflow:
 
-- **云端库**：先在「云端配置」中新建一套 AList / OpenList 账号与独立加密密码，再回「云端库」浏览、播放与上传。
-- **不想有服务器**：在「设置 → 内置服务器」里选 AList 或 OpenList，应用会从 GitHub 下载对应平台的程序包并在本机启动 —— 只监听 `127.0.0.1`，数据在用户目录的 `embedded/` 下，端口、管理员账号与挂载目录都能在设置卡片里的「后端管理 / 账号密码 / 存储管理」弹窗中改。
-- **本地库**：选一次目录并用**本地密码**解锁，之后直接读写磁盘上的 `.ske` 与普通文件；本地密码与云端配置互不相干。
-- **加密工作台**：把本地文件或整个文件夹加密到目标目录。文件**先落进队列**、逐个扫描，不会自动开始——每个任务单独确认后再点「开始加密」（或一次「开始加密（N）」全部放行）。单个文件可以**自定义封面**：默认是自动抽取视频 30% 处的画面，也可以点「选择封面」指定任意一张图片，它会被缩放为 512px 的 JPEG 存进容器的预览信封——三个客户端都会显示这张图，容器格式没有任何变化。**文件夹任务逐个文件选封面**：点「逐个选封面」展开内部文件列表，每个视频/图片各自挑一张，没挑的按自动抽帧处理。
-- **传输**：下载解密、上传加密都在后台队列里跑（默认 2 并发）。开启「关闭窗口时留在托盘」后，关窗不会中断进度。上传进度条分两段——文件先到 AList、再进它背后的存储，浅蓝是 AList 已收下的字节，深蓝是它报告已写入云端的字节（取自服务端自己的上传任务），所以限速的服务器看到的是慢慢爬的深蓝，而不是停在 50% 的进度条。已结束的传输会写进本地历史（最近 300 条），重启后仍在「传输 → 已完成」里；进程退出时还在跑的任务不会留下记录。
+- **Profiles** — one page for both kinds of source, with a *Cloud / Local* switch at the top. A cloud profile is an AList / OpenList account plus its own encryption password; a local profile is a directory on disk plus its own password, with an optional *Remember password* sealed by the OS keychain so it unlocks on launch. The same directory cannot be added twice, and removing a profile only drops the entry — it never touches the files.
+- **No server at all** — pick AList or OpenList under *Settings → Built-in server*; the app downloads that platform's build on first use and runs it locally on `127.0.0.1` only, with its data under `embedded/` in the user directory. Port, admin account and mounted folders are all editable from the *Backend / Account / Storage* dialogs on that settings card.
+- **Cloud / Local library** — browse, play and upload with the active profile; the local library reads and writes `.ske` and plain files directly on disk, with the password kept in the main process only.
+- **Workbench** — an *Encrypt / Decrypt* switch at the top.
+  - *Encrypt*: encrypt files or an entire folder into a target directory. Picking files does not require the folder and password: rows are staged and scanned first, and both are checked when you press *Start encrypting* (or start all). A single file can carry a **custom cover** — a 512px JPEG in the container's preview envelope, defaulting to the frame at 30% — and a folder task picks covers **per file**.
+  - *Decrypt*: drop or pick `.ske` files (multi-select) or a whole folder; it is walked recursively and the encrypted folder and file names are restored into the target directory, while plain files inside are left untouched. Containers that carry a preview can also **export the cover** as a `.jpg` beside the video — a checkbox on the row for a single container, and *Choose covers* for a folder (all ticked by default). *Text* mode encrypts or restores a snippet with the same password as file decryption, and finished rows can be cleared in one click.
+- **Transfers** — downloads (decrypt) and uploads (encrypt) run in background queues, two at a time by default; with *close to tray* enabled they keep going after the window is closed. An upload bar has two halves, because a file reaches AList long before it reaches the storage behind it: the pale part is the bytes the server took delivery of, the solid part is what it reports having written to the cloud (via its own upload task), so a rate-limited server shows the slow half instead of a bar stuck at 50%. Finished transfers are kept locally (the last 300 rows) and are still listed under *Transfers → Finished* after a restart; jobs that were running when the app quit leave no record.
 
-- **流式播放检查**：上传和本地加密前都会先探测视频能否直接在线播放。判据是播放端 Chromium 的实际解码能力，不是猜的——`scripts/probe-codecs.cjs` 用 Electron 自己的 `canPlayType` 测出矩阵（MP4 支持 H.264/HEVC/AV1/VP9，WebM 支持 VP8/VP9/AV1，音频支持 AAC/MP3/Opus，AC-3 与 MPEG-2 不支持），`verify-seek-judgement.cjs` 在限速的 Range 端点上实测不同关键帧间隔的起播与拖动代价。检查分四类：容器与编码是否可解码、是否为**分片 MP4**（`moof` 反复出现，浏览器根本读不出元数据）、关键帧间隔是否过长、索引是否在文件开头。不满足的文件会在确认框里逐条列出原因并区分「完全放不了」与「能放但拖动慢」，上传时可勾选转码修复；分片 MP4 只需重封装（`-c copy`，秒级），不会重编码。原文件永不修改。
+Both libraries have a **multi-select mode**: press *多选* in the toolbar, then click entries to tick them (hold `Shift` to select a range). The selection bar offers select-all, clear, batch download and batch delete; press *完成* or `Esc` to leave the mode. Right-clicking a ticked entry offers the same batch actions.
 
-两个文件库都支持**多选模式**：点工具栏「多选」后，点击条目即勾选（按住 `Shift` 可连选一段），顶部操作条提供全选、取消选择、批量下载与批量删除；再点「完成」或按 `Esc` 退出。右键已选条目同样可以批量操作。
+*Settings* holds the **app lock** (password, TOTP, or both combined as "all" / "any"; the TOTP secret is sealed by the OS keychain), the thumbnail cache (only encrypted previews are written to disk, with a size budget), seek step, download directory and window/tray behaviour. `.ske` files are associated with the desktop app: a double-click opens a small window with the file's details (name, type, size) and a choice of *Open* or *Decrypt* — after decrypting the button becomes *Show in folder*, and switching folders never starts playback on its own.
 
-「设置」里可以开启**启动锁**（密码、TOTP，或两者按「全部通过 / 任一通过」组合；TOTP 密钥由系统密钥库密封），控制缩略图缓存（落盘的是加密预览，可设容量上限）、播放步长、下载目录以及窗口 / 托盘行为。`.ske` 文件会关联到桌面端，双击即可在应用内播放。
+### 4. Android Client (Android)
 
-### 4. 安卓客户端 (Android)
-
-需要 Android SDK（compileSdk 35）与 JDK 17+。
+Requires the Android SDK (compileSdk 35) and JDK 17+.
 
 ```bash
 cd ske_android
-./gradlew assemblePlainDebug      # 普通版，不含内置服务器
-# 产物：app/build/outputs/apk/plain/debug/app-plain-debug.apk
+./gradlew assemblePlainDebug      # regular build, no embedded server
+# Artifact: app/build/outputs/apk/plain/debug/app-plain-debug.apk
 
-./gradlew assembleOpenlistDebug   # 带内置 OpenList
-# 产物：app/build/outputs/apk/openlist/debug/app-openlist-debug.apk
+./gradlew assembleOpenlistDebug   # bundles OpenList
+# Artifact: app/build/outputs/apk/openlist/debug/app-openlist-debug.apk
 ```
 
-`assembleDebug` 会一次构建两个 flavor。`openlist` 变体依赖 `app/libs/openlistlib.aar`（约 32 MB，不入库），由 `ske_android/openlist-lib/build.ps1` 用 gomobile 生成。脚本默认跟随 OpenList 上游的**最新 release**：Windows 上执行 `assembleOpenlistDebug` 会先自动运行它，版本没变时只花一次 Release 查询；`-Popenlist.autoUpdate=false` 可关闭自动更新，`-Tag vX.Y.Z` 可固定版本。脚本要求 Go、gomobile、Android SDK 与 NDK，默认只编 `android/arm64`，要给模拟器用加 `-Targets "android/arm64,android/amd64"`；CI 在 Linux 上由发布流水线显式运行同一脚本。
+`assembleDebug` builds both flavors at once. The `openlist` flavor depends on `app/libs/openlistlib.aar` (about 32 MB, not committed), produced by `ske_android/openlist-lib/build.ps1` with gomobile. The script follows OpenList's **newest upstream release** by default: on Windows, `assembleOpenlistDebug` runs it first and an unchanged version costs one release lookup. Pass `-Popenlist.autoUpdate=false` to disable that, or `-Tag vX.Y.Z` to pin a version. The script needs Go, gomobile, the Android SDK and an NDK, targets `android/arm64` only by default, and takes `-Targets "android/arm64,android/amd64"` to add the emulator; on Linux the release workflow runs the same script explicitly.
 
-应用启动后**直接进入主界面，不需要任何账号**：
+The app opens **straight into the main UI — no account required**:
 
-- **只用本地**：在「本地」页输入一次**本地密码**，即可播放 / 加解密本地 `.ske` 文件，并选择文件夹加密新文件。本地密码与云端配置完全独立。
-- **需要云端**：在「设置 → 云端配置」中新建配置 —— **每个配置 = 一套 AList / OpenList 账号 + 一套独立的加密密码**。可以保存多个配置并随时切换，切换后自动解锁并重连。
-- **不想有服务器**：`openlist` 变体的「设置 → 内置服务器」可在手机里直接跑一个 OpenList，文件存在应用私有目录；打开开关会自动建好并切到「内置服务器」配置，加密密码仍照常在浏览页输入，「管理内置存储」里可以添加存储、调整挂载路径或删除挂载（删挂载不动文件）。
+- **Local-only**: unlock once with the **local password** on the Local tab to play or encrypt/decrypt `.ske` files, then pick a folder to encrypt new files into. It is fully independent from every cloud profile.
+- **Cloud**: create profiles under *Settings → Cloud profiles* — **one profile = one AList / OpenList account + its own encryption password**. Keep several and switch at any time; switching unlocks and reconnects automatically.
+- **No server at all**: the `openlist` flavor offers *Settings → Embedded server*, which runs OpenList inside the phone with its data in the app's private directory. Turning it on creates and switches to an "Embedded server" profile; the encryption password is still entered on the browse page, and *Manage embedded storage* lets you add storage, change its mount path or drop the mount — dropping a mount never deletes the files.
 
-所有密码都只以 Android Keystore 加密的形式落盘（可在配置中勾选“记住”），解密时仅存在于内存。
+Every password is stored only as a Keystore-sealed blob (opt in per profile) and lives in memory while in use.
 
-安卓端提供四大功能：云端加密目录浏览与播放、本地 `.ske` 文件播放、本地文件加解密、下载并解密到本地。云端目录按 500 条一页自动翻完，超过 AList 默认 200 条的文件夹不会被截断；条目在解密后按自然序排列（文件夹优先）。
+The Android client covers four areas: cloud browsing/playback of encrypted files, local `.ske` playback, local encrypt/decrypt, and download-then-decrypt. Cloud folders are listed 500 entries at a time, so directories beyond the server's default 200-entry page are no longer truncated, and entries are sorted naturally after decryption (folders first).
 
-安卓端同样带**流式播放检查与转码**，规则与桌面端逐条一致（同一套编码白名单、同样的 5 秒关键帧上限、"关键帧过疏时即使容器是主因也强制重编码视频"）。差别只在执行者：桌面端调用 ffmpeg，安卓端用系统自带的 `media3-transformer` 解码、编码与封装，因此**不引入任何原生二进制**。加密工作台的「全部转码 / 全部照常」与逐行开关、云端上传确认框里的逐文件开关，最终都会把选中的文件先转成可流式播放的 MP4，再加密这个转码结果——原文件始终不动，容器里记的仍是用户的原始文件名，MIME 记 `video/mp4`。设备上做不到的转码（编码器不支持）不会吞掉加密：按原样加密并把原因报出来，和桌面端缺少 ffmpeg 时的行为一致。转码是独立的进度阶段，加密工作台的进度框与「传输」页都会显示「转码中」。
-
-「设置 → 安全」可开启**启动锁**：设置启动密码后，可勾选密码、TOTP 令牌、指纹 / 面容任意组合，并在同一页绑定身份验证器（密钥只以 Keystore 密封形式保存）。「设置 → 缓存」可分别控制缩略图、解密媒体块与派生密钥记忆，并设定前两者的容量上限。
-
-**分片 MP4 的快速通道**：分片 MP4（`moof`/`mdat` 重复出现、没有统一索引）在浏览器里无法按 Range 流式播放，必须重新封装。这类文件如果编码本来就是 H.264 + AAC，安卓端不走 `media3-transformer`，而是由 `FragmentedMp4Remuxer` 自己解析 `moof`/`trun` 重建索引、纯字节搬运。原因是平台解复用器读不了分片布局：`MediaExtractor` 在分片文件上三种 seek 模式都会静默停在第一个样本，顺序遍历走到第一个分片边界就断，`Transformer` 绕开这一限制的代价是极慢。实测 64 MB / 17 分钟的文件，`Transformer` 需 72 秒、输出膨胀 2 倍；重封装器 1.1 秒、输出与源大小基本一致、`moov` 位于 `mdat` 之前（即 `+faststart`），ffmpeg 全解码零错误。不满足条件时（需要真正重编码、加密轨道、不认识的布局）自动回退到 `Transformer`。
-
-顺带修掉一个由此暴露的判定 bug：GOP 探测在无法 seek 的文件上会把 8 次探测的差值全算成 `duration × 8/9`，被误读成「整段只有一个关键帧」，进而强制整段重编码。现在探测结果若「不随询问位置变化」或「覆盖几乎整个文件」，一律按未知处理（`gopKnown = false`），计划则保持复制而不重编码。
+*Settings → Security* turns on the **app lock**: once a launch passphrase is set, password, TOTP token and fingerprint/face can be ticked in any combination, and the authenticator is bound on the same page (the secret is only ever stored Keystore-sealed). *Settings → Caches* controls the thumbnail cache, the decrypted media-block cache and the derived-key memo, with size budgets for the first two.
 
 ---
 
-## 🛡️ 技术原理
+## 🛡️ How It Works
 
+### Encryption (SKE version 001)
+1. **Chunking** — Each file is split into 1 MB blocks.
+2. **Key Derivation** — A 256-bit Master Key is derived from the user password + random salt via PBKDF2-HMAC-SHA256 (100k iterations).
+3. **Block Encryption** — Each block is independently encrypted with AES-256-GCM using a unique nonce; the AAD is the concatenation of the key-defining prefix (Magic / version / salt / master IV) and the 22-byte options block that follows it (`KEY_CHECK`, KDF iterations, flags), so tampering with either half fails authentication.
+4. **Real-Time Decryption** — The Service Worker intercepts `/ske-decrypt/` requests, fetches encrypted blocks on demand, decrypts them in memory, and feeds the result to the player via `Content-Range` responses.
+5. **Encrypted Preview** — Images *and* videos may carry a 512px AES-GCM-encrypted JPEG preview between the header and the body (`SKETH` envelope; `THUMB_LEN = 0` means "no preview"), which keeps the body byte-identical to the original file. The web client decrypts just this envelope through `/ske-thumb` (≈40 KB), so grids never pull a 1 MiB ciphertext block nor decode a video frame for a tile. Images are downscaled with Pillow; videos are sampled with PyAV (`pip install .[video]`, which bundles its own decoders), falling back to a system ffmpeg and skipping entirely when neither is available (encryption is unaffected). The browser samples a frame while encrypting in the web app. Previews are also skipped when the source is already small, or when they would cost more than a quarter of the source.
 
-### 加密逻辑（SKE 版本 001）
-1.  **文件分块**：每个文件被切分为 1MB 的块。
-2.  **密钥导出**：利用用户密码 + 随机 Salt，通过 PBKDF2-HMAC-SHA256 (100k 迭代) 导出 256 位 Master Key。
-3.  **分块加密**：每个块独立使用 AES-256-GCM 加密，并带有独立的 Nonce；AAD 由「Magic / 版本 / Salt / Master IV」前缀与紧随其后的 22 字节选项块（`KEY_CHECK`、KDF 迭代次数、FLAGS）拼接而成，任何一处被改动都会直接认证失败。
-4.  **实时解密**：Service Worker 拦截 `/ske-decrypt/` 请求，按需拉取加密分块并在内存中完成解密，随后通过 `Content-Range` 响应喂给播放器。
-5.  **加密预览**：图片与视频都可携带一枚 512px 的 AES-GCM 加密 JPEG 预览，存放于文件头与正文之间（`SKETH` 信封，`THUMB_LEN = 0` 表示无预览），正文因此保持与原文件逐字节一致。Web 端通过 `/ske-thumb` 只解密这枚信封（约 40 KB），列表无需为此拉取 1 MiB 密文块，也无需为视频解码首帧。图片由 Pillow 缩放；视频抽帧优先用 PyAV（`pip install .[video]`，自带解码器），未安装时回退系统 ffmpeg，两者都没有则跳过（加解密不受影响）；Web 端加密视频时由浏览器抓帧。源文件已足够小、或预览成本超过源文件 1/4 时同样跳过。
+### File-Name Encryption
+File names are encrypted too: a *deterministic* AES-GCM construction (fixed salt-derived key plus a key-derived fixed IV) means identical plain names always produce identical tokens, so the encrypted directory tree can be rebuilt without any database.
 
-### 文件名加密
-文件名同样被加密：使用固定盐派生的密钥与从密钥派生的固定 IV 进行**确定性** AES-GCM 加密，因此相同明文文件名始终得到相同密文 token，无需数据库即可在云端重建整棵目录树。
+### Network Optimization
+The SW 2.0 architecture introduces **session-level caching**: file headers and derived keys are computed/fetched only once per playback session. For video seeking, the SW deduplicates in-flight requests via merging to avoid bandwidth waste.
 
-### 网络优化
-最新的 SW 2.0 架构引入了 **Session 级缓存**，对于同一次播放，文件头和导出密钥只需计算/拉取一次。针对视频拖动，SW 会通过 `inflight` 合并重复请求，避免了带宽浪费。
+### Android Implementation
+The Android client reuses the exact same `.ske` version 001 format (byte-compatible, verified in `ske_android/app/src/test`). Playback goes through a custom Media3 `DataSource` that fetches only the ciphertext blocks covering the requested plaintext range — HTTP Range for remote files, SAF random access for local ones — decrypts them in memory and feeds the player. Decrypted blocks are reused from an in-memory LRU; two further disk caches are optional — thumbnails (on by default, 128 MB) and decrypted media blocks (off by default, 1 GB) — written under the app's private `cache/` directory, evicted least-recently-used over budget, and wiped when the vault locks, when switched off or by the system.
 
-### 安卓端实现
-安卓客户端复用完全相同的 `.ske` 版本 001 格式（字节级兼容，见 `ske_android/app/src/test`）。播放时通过 Media3 自定义 `DataSource` 按需拉取密文块——远端走 HTTP Range、本地走 SAF 随机读——在内存中解密后喂给播放器，因此拖动进度条时只会下载所覆盖的块。已解密的块由内存 LRU 复用；另有可选的两层磁盘缓存：缩略图（默认开启，128 MB）与解密后的媒体块（默认关闭，1 GB），写在应用私有的 `cache/` 目录，超出上限按最久未用淘汰，锁定、关闭开关或系统清理缓存时清空。
+### Embedded Server (Android `openlist` flavor)
+The other path: `openlist-lib/build.ps1` builds OpenList (newest upstream release by default; pin with `-Tag`) into an AAR with gomobile, and the app starts it inside its own process. It listens on the loopback interface only and keeps config and data in the app's private directory, so nothing on the network can reach it. A foreground `dataSync` service keeps the process from being frozen; Android 15's timeout stops the service along with the server, and the next launch starts it again.
 
-### 安卓内置服务器（`openlist` 变体）
-内置服务器走的是另一条路：`openlist-lib/build.ps1` 用 gomobile 把 OpenList（默认跟随上游最新 release，可用 `-Tag` 固定）编成 AAR，运行时在应用进程内启动，只监听回环地址，配置与数据放在应用私有目录，同一网络里的其他设备看不到它；保活靠前台 `dataSync` 服务，Android 15 的超时会连带停掉服务，下次打开应用重新拉起。
+### Desktop Implementation
+The desktop client keeps every disk and cloud operation in the Electron main process; the renderer only asks for listings, thumbnails and media streams over IPC, so passwords never leave the main process.
 
-### 桌面端实现
-桌面端把 Electron 主进程当作唯一能接触磁盘与网盘的一侧，渲染进程只通过 IPC 请求目录列表、缩略图与媒体流，密码不出主进程。
-
-- **本地库**：主进程用 `fs` 直接读写用户选定的目录，加密文件名解密后随列表返回。相比浏览器的 File System Access API，重启后不需要重新授权，路径也稳定。
-- **播放**：媒体路由把本地 `.ske` 或远端加密文件统一成明文字节流，再由 `127.0.0.1` 上一个随机端口的 HTTP 服务输出；每个请求都必须携带本次启动才有效的 token，避免同机其他进程读取解密内容。Chromium 因此能以与网站完全一致的方式处理 `Range` 与 `<video>`，Web 端的解密管线可以原样复用。播放窗口（视频、音乐、侧栏音乐条）和两个文件库里任意媒体文件的右键菜单都能一键复制这条带 token 的地址，粘进 mpv / VLC / PotPlayer 即可播放并自由拖动进度，明文始终不落盘；链接只在本机有效，应用退出、停止播放或复制另一条链接后失效。右键里还有「外部播放器」，展开的二级菜单会列出本机找到的 mpv / VLC / PotPlayer / MPC，选哪个就用哪个打开同一地址 —— avi、wmv、flv、ts 这类内置播放器打不开的容器因此也能看。查找覆盖常见安装布局、程序目录扫描与 Windows 的 shell 注册信息，所以装在 D 盘或绿色目录同样能找到；也可以在「设置 → 播放」里固定默认播放器。
-- **拖放上传**：把文件拖进云端库窗口就能上传，落到哪个文件夹就传到哪个文件夹，随后与点「上传」选文件走同一条确认流程（可选是否加密）；文件夹不会被递归展开，会被跳过并提示。
-- **加密预览**：加密媒体时一定会写入那枚 512px 预览 —— 图片等比缩放、视频在 30% 处抽帧，与 CLI / 安卓端的规则一致。`ffmpeg` 与 `ffprobe` 随应用打包（`ffmpeg-static` + `@ffprobe-installer/ffprobe`，解包在 `app.asar.unpacked` 下直接调用），用户无需自行安装；工具缺失时任务会明确报错，而不是产出一个永远没有封面的容器。只有源文件本身太小、或预览成本超过源文件 1/4 时才跳过。
-- **系统媒体控制**：音频只在壳窗口播放，因此全应用只有一个渲染进程发布 Media Session —— Windows 的 SMTC、macOS 的 Now Playing 与 Linux 的 MPRIS 会直接显示曲名、封面，并接管播放 / 上一首 / 下一首 / 进度，不需要任何原生模块；锁屏或停止播放时清空，避免在系统面板或锁屏上留下歌名。
-- **启动锁**：密码以 `scrypt`（每次安装独立 salt）保存；TOTP 密钥改用 `safeStorage`（Windows DPAPI / macOS Keychain / libsecret）密封，因为「任一通过」意味着在校验验证码时还拿不到密码。
-- **缓存**：缩略图会把容器里那枚 512px 加密预览按媒体密码派生的密钥重新加密后落盘，可设容量上限并按最久未用淘汰；解密块与签名下载地址只留在内存，退出即释放。
-- **后端**：AList 与 OpenList 共用同一套请求层，OpenList 只补上 `/api/fs/multipart/*` 分片上传（init → 分块 → complete），大文件走它；服务端不支持时自动退回单次上传。
-
----
-
-## 🧪 验证
-
-```bash
-cd ske_desktop
-npm run verify:all              # 16 个套件，约 45 秒
-npm run verify:all:electron     # 再加上需要窗口的 5 个，约 60 秒
-npm run verify:all -- --filter stream   # 只跑名字匹配的
-
-cd ..
-.venv/Scripts/python -m pytest tests -q  # Python 侧
-python scripts/check_i18n.py            # CLI/GUI 文案对齐
-```
-
-`verify:all` 是唯一需要记住的命令。各套件单独保留是因为它们覆盖不同子系统、失败时给出的细节也不同，但逐个记 20 个脚本没有必要——没人会跑的测试等于没有测试。
-
-需要真实容器的那项单独跑（要传三个参数，无法无人值守）：
-
-```bash
-npm run verify:container -- path/to/file.ske "password" path/to/original.mp4
-```
-
-它校验解密范围与原文件逐字节一致、本地 HTTP 端点的 200/206/HEAD/416 与 token 门禁。夹具套件（`verify:upload`、`verify:upload-transcode`）证明读写双方互相一致，而双方可以用同样的方式一起错——这项拿容器和它来源的明文对比，是唯一能抓到那种错的办法。
+- **Local library** — the main process reads and writes the chosen directory with `fs` and returns decrypted names with the listing. Unlike the browser's File System Access API, this needs no re-authorisation after a restart and gives stable paths.
+- **Playback** — the media router turns a local `.ske` or a remote container into a plaintext byte stream, served from a randomly picked port on `127.0.0.1`. Every request must carry a token generated for that launch, so other local processes cannot read decrypted media, and Chromium handles `Range` and `<video>` exactly as it would for a website — the web decrypt pipeline is reused unchanged. Every player window — video, music, and the sidebar bar — as well as the context menu of any media file in either library can copy that tokenised URL in one click, and pasting it into mpv, VLC or PotPlayer plays the file with full seeking while the plaintext still never touches the disk. The link is local-only and dies when the app quits, the track closes, or another link is copied. The same menu offers "外部播放器", whose submenu lists the mpv / VLC / PotPlayer / MPC installs found on this machine; picking one opens that URL in it — so avi, wmv, flv and ts files the built-in player cannot open still play. Detection covers the usual install layouts, a scan of the program directories and the Windows shell registration, which is why a portable copy on `D:` is found too, and a default can be pinned under Settings → Playback.
+- **Drop to upload** — files dropped anywhere in the cloud library go to the folder on screen and land in the same confirmation step as the "上传" picker (encrypt or not). Folders are not expanded; they are skipped with a note.
+- **Encrypted previews** — a media file is always encrypted together with its 512 px preview: images are scaled, videos are sampled 30% in, following the same rules as the CLI and the Android client. `ffmpeg` and `ffprobe` ship with the app (`ffmpeg-static` + `@ffprobe-installer/ffprobe`, executed from `app.asar.unpacked`), so users never install them; when the tools are missing the job fails with a clear message instead of writing a container that can never grow a cover. Only files too small for a preview, or ones where it would cost over a quarter of the payload, are skipped.
+- **Media controls** — audio plays in the shell window, so that one renderer publishes the app's only Media Session: Windows SMTC, macOS Now Playing and Linux MPRIS show the title and artwork and take over play, previous, next and seek without any native module. Locking the app or stopping a track clears it, leaving no title on the system panel or the lock screen.
+- **App lock** — the password is stored with `scrypt` and a per-install salt; the TOTP secret is sealed with `safeStorage` (DPAPI on Windows, Keychain on macOS, libsecret on Linux), because "match any" has to verify a code before any password is available.
+- **Caches** — thumbnail previews are re-encrypted with a key derived from the media password before they touch the disk, with a size budget and LRU eviction; decrypted blocks and signed download links stay in memory and are released when the session ends.
+- **Backends** — AList and OpenList share one request layer; the OpenList subclass only adds `/api/fs/multipart/*` chunked upload (init → chunks → complete) for large containers, falling back to a single upload when the server does not offer it.
 
 ---
 
-## 📝 开源许可
+## 📝 License
 
-本项目仅供学习与交流使用。
+This project is for educational and personal use only.
 
 ---
-*🌸 Sakura Encryptor - 让你的隐私从此不可见，却又触手可及。*
-
-
+*🌸 Sakura Encryptor — Your privacy, invisible yet within reach.*

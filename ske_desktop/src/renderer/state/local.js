@@ -3,54 +3,91 @@
  */
 import { reactive } from 'vue'
 import { t } from '../i18n.js'
+import { playEntry } from './player.js'
 
 export const local = reactive({
   unlocked: false,
   root: '',
+  /** Configs: one folder and one password each; `activeId` is the open one. */
+  libraries: [],
+  activeId: '',
   path: '/',
   entries: [],
   loading: false,
   error: '',
 })
 
+function applyStatus(res) {
+  local.unlocked = !!res.unlocked
+  local.root = res.root || ''
+  local.libraries = Array.isArray(res.libraries) ? res.libraries : []
+  local.activeId = res.activeId || ''
+}
+
+export function activeLibrary() {
+  return local.libraries.find((item) => item.id === local.activeId) || null
+}
+
 export async function refreshLocalStatus() {
   const res = await window.ske.local.status()
   if (!res?.ok) return
-  local.unlocked = !!res.unlocked
-  local.root = res.root || ''
+  applyStatus(res)
 }
 
 export async function unlockLocal(password) {
   const res = await window.ske.local.unlock(password)
   if (!res?.ok) throw new Error(res?.error || t('errors.unlockFailed'))
-  local.unlocked = true
-  local.root = res.root || ''
+  applyStatus(res)
   if (local.root) await loadLocal('/')
 }
 
 export async function lockLocal() {
   await window.ske.local.lock()
   local.unlocked = false
-  local.root = ''
   local.path = '/'
   local.entries = []
 }
 
-/** Point the library at an absolute directory (picked, or handed over by the OS). */
-export async function setLocalRoot(dir) {
-  const res = await window.ske.local.setRoot(dir)
+/**
+ * Create or edit a config, from the profiles page.
+ *
+ * `remember` is the user's call: with it the password is sealed by the OS
+ * keychain and the config opens without asking, without it the password lives
+ * for this session only.
+ */
+export async function saveLocalLibrary(payload = {}) {
+  const wasActive = local.activeId
+  const wasRoot = local.root
+  const res = await window.ske.local.saveLibrary(payload)
   if (!res?.ok) throw new Error(res?.error || t('errors.openDirFailed'))
-  local.root = res.root
-  await loadLocal('/')
-  return res.root
+  applyStatus(res)
+  // Editing another config must not reset where the user is standing.
+  if (local.activeId !== wasActive || local.root !== wasRoot) await loadLocal('/')
+  return res
 }
 
-export async function chooseRoot() {
-  const picked = await window.ske.dialog.pickDirectory()
-  if (!picked?.ok || !picked.path) return false
+/** Switch configs; a remembered password opens the folder without a prompt. */
+export async function selectLocalLibrary(id) {
+  const res = await window.ske.local.selectLibrary(id)
+  if (!res?.ok) throw new Error(res?.error || t('errors.openDirFailed'))
+  applyStatus(res)
+  if (local.unlocked) await loadLocal('/')
+  else {
+    local.path = '/'
+    local.entries = []
+  }
+}
 
-  await setLocalRoot(picked.path)
-  return true
+/** Forget a config. Nothing on disk is deleted. */
+export async function removeLocalLibrary(id) {
+  const res = await window.ske.local.removeLibrary(id)
+  if (!res?.ok) throw new Error(res?.error || t('errors.openDirFailed'))
+  applyStatus(res)
+  if (local.unlocked && local.root) await loadLocal('/')
+  else {
+    local.path = '/'
+    local.entries = []
+  }
 }
 
 export async function loadLocal(path = '/') {
@@ -67,6 +104,51 @@ export async function loadLocal(path = '/') {
     local.entries = []
   } finally {
     local.loading = false
+  }
+}
+
+// ── Playing ──
+const PLAYABLE_KINDS = new Set(['video', 'audio', 'image'])
+
+/**
+ * Play one entry of the folder the library is standing in.
+ *
+ * The listing guesses `kind` from the decrypted name, which is wrong for any
+ * container whose name was damaged — it still stores its own type, so ask the
+ * container before refusing. The mini-playlist is that folder filtered to the
+ * same kind, exactly like opening a row by hand.
+ */
+export async function playLocalEntry(entry) {
+  if (entry.locked) throw new Error(t('local.decryptFailed'))
+
+  let kind = entry.kind
+  if (!PLAYABLE_KINDS.has(kind)) {
+    kind = (await probeKind(entry)) || kind
+    if (!PLAYABLE_KINDS.has(kind)) throw new Error(t('local.unsupported'))
+  }
+
+  const playlist = local.entries
+    .filter((item) => !item.isDir && !item.locked && item.kind === kind)
+    .map((item) => ({ mode: 'local', path: item.path, name: item.name, kind: item.kind }))
+  const index = playlist.findIndex((item) => item.path === entry.path)
+
+  await playEntry({ mode: 'local', path: entry.path, name: entry.name, kind }, { playlist, index })
+}
+
+/**
+ * The kind the container itself reports, or `entry.kind` when it cannot be read.
+ *
+ * Costs one short read of the header plus the metadata block; the session is
+ * closed again immediately. A failure leaves the caller's name-based verdict
+ * standing, so an unreadable file still reports "unsupported" rather than
+ * hanging on a probe.
+ */
+async function probeKind(entry) {
+  try {
+    const res = await window.ske.media.probeKind({ target: entry.path, name: entry.name })
+    return res?.kind || entry.kind
+  } catch {
+    return entry.kind
   }
 }
 
@@ -113,9 +195,17 @@ export async function removeEntries(paths) {
   return failed
 }
 
+/** The last segment of a path: what a root is called in the toolbar. */
+export function rootLabel(dir = '') {
+  const parts = String(dir).split(/[\\/]/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : ''
+}
+
 export function localCrumbs(path = local.path) {
   const parts = path.split('/').filter(Boolean)
-  const list = [{ label: t('common.root'), path: '/' }]
+  // With several configs, a bare "root" crumb would not say which folder this is.
+  const name = activeLibrary()?.name || rootLabel(local.root)
+  const list = [{ label: name || t('common.root'), path: '/' }]
   let acc = ''
   for (const part of parts) {
     acc += `/${part}`
