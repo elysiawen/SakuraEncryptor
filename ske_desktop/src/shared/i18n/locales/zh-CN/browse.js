@@ -22,10 +22,6 @@ export default {
   uploading: '上传中 {count} 个 · {percent}%',
   itemCount: '{count} 项',
   upload: '上传',
-  gridView: '网格视图',
-  listView: '列表视图',
-  grid: '网格',
-  list: '列表',
 
   emptyDirDesc: '加密文件与普通文件都会出现在这里。加密条目会标注出来，只有输入正确的媒体密码才能显示文件名与内容。',
   encryptedBadge: '加密文件',

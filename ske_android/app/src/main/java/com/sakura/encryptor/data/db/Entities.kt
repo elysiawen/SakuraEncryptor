@@ -42,6 +42,30 @@ data class ProfileEntity(
     val canAutoUnlock: Boolean get() = !sealedMasterPassword.isNullOrEmpty()
 }
 
+/**
+ * A saved local library: one granted SAF folder plus its own password.
+ *
+ * Mirror of a cloud profile for the offline side. Each library keeps its own
+ * secret so two folders — a phone gallery and an SD card, say — can use
+ * different passwords without one overwriting the other. The password is only
+ * ever stored as a Keystore-sealed blob, and only when the user asked to
+ * remember it.
+ */
+@Entity(tableName = "local_libraries")
+data class LocalLibraryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    /** SAF tree uri the user granted. */
+    val treeUri: String,
+    /** Sealed encryption password; null means "ask on switch". */
+    val sealedPassword: String? = null,
+    /** Whether the password should be restored without asking. */
+    val remember: Boolean = false,
+    val lastUsedAt: Long = 0,
+) {
+    val hasPassword: Boolean get() = !sealedPassword.isNullOrEmpty()
+}
+
 enum class DownloadStatus {
     PENDING,
     RUNNING,

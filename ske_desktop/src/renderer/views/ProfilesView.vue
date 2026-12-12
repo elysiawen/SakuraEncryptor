@@ -1,26 +1,8 @@
 <template>
   <div class="page">
     <!-- Cloud and local configs are the same idea on two sides, so they share
-         one page instead of two nearly identical ones. The switch holds the
-         whole first row: it is the first decision on this page. -->
-    <div class="switch">
-      <button
-        type="button"
-        :aria-pressed="mode === 'cloud'"
-        :class="{ on: mode === 'cloud' }"
-        @click="mode = 'cloud'"
-      >
-        {{ $t('profiles.tabCloud') }}
-      </button>
-      <button
-        type="button"
-        :aria-pressed="mode === 'local'"
-        :class="{ on: mode === 'local' }"
-        @click="mode = 'local'"
-      >
-        {{ $t('profiles.tabLocal') }}
-      </button>
-    </div>
+         one page instead of two nearly identical ones. -->
+    <SegmentSwitch v-model="mode" :options="modeOptions" />
 
     <div class="page-head">
       <div>
@@ -210,6 +192,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
 import LocalProfileDialog from '../components/LocalProfileDialog.vue'
 import ProfileDialog from '../components/ProfileDialog.vue'
+import SegmentSwitch from '../components/SegmentSwitch.vue'
 import { local, refreshLocalStatus, removeLocalLibrary, selectLocalLibrary } from '../state/local.js'
 import { activateProfile, attempt, removeProfile, session, toast } from '../state/session.js'
 import { t } from '../i18n.js'
@@ -218,6 +201,12 @@ const route = useRoute()
 
 /** Which side of the page is showing: cloud profiles or local folders. */
 const mode = ref(route.query.tab === 'local' ? 'local' : 'cloud')
+
+/** The switch above the page head: the two kinds of config share one page. */
+const modeOptions = computed(() => [
+  { value: 'cloud', label: t('profiles.tabCloud') },
+  { value: 'local', label: t('profiles.tabLocal') },
+])
 
 // The local library links here with ?tab=local, and that has to work even when
 // this page is already mounted.
@@ -349,44 +338,6 @@ async function confirmRemoveLocal() {
 </script>
 
 <style scoped>
-/* A segmented control, not two links: it says "one page, two views". It takes
-   the whole first row because picking a side is this page's first question. */
-.switch {
-  display: flex;
-  gap: 2px;
-  width: 100%;
-  padding: 3px;
-  margin-bottom: 18px;
-  background: var(--panel-hover);
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-}
-
-.switch button {
-  flex: 1;
-  padding: 7px 18px;
-  border: 0;
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--muted);
-  background: transparent;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease,
-    box-shadow 0.15s ease;
-}
-
-.switch button:hover {
-  color: var(--text);
-}
-
-.switch button.on {
-  color: var(--accent-strong);
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
-  font-weight: 600;
-}
-
 .list {
   display: flex;
   flex-direction: column;

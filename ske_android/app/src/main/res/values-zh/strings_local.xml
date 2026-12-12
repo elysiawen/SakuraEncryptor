@@ -92,10 +92,34 @@
     <string name="local_files_here_yet_encrypt_new_files">这里还没有文件。要加密新文件，请到「加密」页。</string>
     <string name="local_folder_chosen">尚未选择目录</string>
     <string name="local_folder_empty">目录是空的</string>
+    <string name="local_no_folder_title">尚未配置目录</string>
+    <string name="local_configure_folder_hint">请在「配置」中设置目录：每条本地配置就是一个目录加独立密码。</string>
     <string name="local_grant_folder_play_media_ske_needs">授权一个文件夹后即可播放其中的媒体：.ske 需要密码，普通文件直接播放。需要加密新文件请到「加密」页。</string>
     <string name="local_local_files">本地文件</string>
     <string name="local_local_password_entered">尚未输入本地密码</string>
     <string name="local_note_decrypted_files_longer_protected">注意：解密后的明文文件不再受保护。</string>
     <string name="local_processing">正在处理</string>
     <string name="local_scanning_folder">正在扫描目录…</string>
+
+    <!-- 解密工作台：加密面板的反向流程。 -->
+    <string name="decrypt_workbench_title">解密文件</string>
+    <string name="decrypt_workbench_subtitle">从 .ske 容器还原原始文件，可选择导出封面</string>
+    <string name="decrypt_output_hint">解密后的文件写到这里，并保留原有目录结构</string>
+    <string name="decrypt_password">解密密码</string>
+    <string name="decrypt_pick_files">选择 .ske 文件</string>
+    <string name="decrypt_pick_folder">选择文件夹</string>
+    <string name="decrypt_folder_empty">这个文件夹里没有找到容器</string>
+    <string name="decrypt_folder_summary">%1$d 个文件 · 已选 %2$d 个封面</string>
+    <string name="decrypt_choose_covers">选择封面（%1$d/%2$d）</string>
+    <string name="decrypt_export_cover">导出封面</string>
+    <string name="decrypt_start_count">解密 %1$d 个文件</string>
+    <string name="decrypt_complete_file">解密完成，共 %1$s 个文件</string>
+    <string name="decrypt_partial">已解密 %1$s 个文件；%2$s 个失败，仍留在队列中</string>
+    <string name="decrypt_failed_password">无法用这个密码派生密钥</string>
+    <string name="decrypt_enter_password">请先输入解密密码</string>
+    <string name="decrypt_cover_dialog_title">选择要导出的封面</string>
+    <string name="decrypt_all">全选</string>
+    <string name="decrypt_none">全不选</string>
+    <string name="decrypt_done">完成</string>
+    <string name="decrypt_only_containers_hint">只解密容器（按文件头识别，而不是看 .ske 后缀）</string>
 </resources>

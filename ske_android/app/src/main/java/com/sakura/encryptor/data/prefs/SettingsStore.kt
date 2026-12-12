@@ -39,9 +39,8 @@ class SettingsStore(private val context: Context) {
         val CACHE_THUMBNAIL_LIMIT_MB = intPreferencesKey("cache_thumbnail_limit_mb")
         val CACHE_FILE_LIMIT_MB = intPreferencesKey("cache_file_limit_mb")
 
-        // Local (server-independent) password.
-        val LOCAL_REMEMBER_PASSWORD = booleanPreferencesKey("local_remember_password")
-        val LOCAL_SEALED_PASSWORD = stringPreferencesKey("local_sealed_password")
+        /** The saved local library (folder + password) currently in use. */
+        val LOCAL_ACTIVE_ID = longPreferencesKey("local_active_id")
 
         // Cloud profiles.
         val ACTIVE_PROFILE_ID = longPreferencesKey("active_profile_id")
@@ -59,6 +58,9 @@ class SettingsStore(private val context: Context) {
         // Local folder grants.
         val LOCAL_TREE_URI = stringPreferencesKey("local_tree_uri")
         val LOCAL_OUTPUT_URI = stringPreferencesKey("local_output_uri")
+
+        /** Output folder of the decrypt workbench, kept apart from encryption's. */
+        val LOCAL_DECRYPT_OUTPUT_URI = stringPreferencesKey("local_decrypt_output_uri")
 
         // File listings.
         val GRID_VIEW = booleanPreferencesKey("grid_view")
@@ -123,23 +125,14 @@ class SettingsStore(private val context: Context) {
             )
         }
 
-    // ---- local password ------------------------------------------------------
+    // ---- active local library ------------------------------------------------
 
-    val localRememberPassword: Flow<Boolean> =
-        context.settingsDataStore.data.map { it[Keys.LOCAL_REMEMBER_PASSWORD] ?: false }
+    val localActiveId: Flow<Long?> =
+        context.settingsDataStore.data.map { it[Keys.LOCAL_ACTIVE_ID] }
 
-    val localSealedPassword: Flow<String?> =
-        context.settingsDataStore.data.map { it[Keys.LOCAL_SEALED_PASSWORD] }
-
-    suspend fun setLocalRememberPassword(enabled: Boolean) =
+    suspend fun setLocalActiveId(id: Long?) =
         context.settingsDataStore.edit {
-            it[Keys.LOCAL_REMEMBER_PASSWORD] = enabled
-            if (!enabled) it.remove(Keys.LOCAL_SEALED_PASSWORD)
-        }
-
-    suspend fun setLocalSealedPassword(value: String?) =
-        context.settingsDataStore.edit {
-            if (value == null) it.remove(Keys.LOCAL_SEALED_PASSWORD) else it[Keys.LOCAL_SEALED_PASSWORD] = value
+            if (id == null) it.remove(Keys.LOCAL_ACTIVE_ID) else it[Keys.LOCAL_ACTIVE_ID] = id
         }
 
     // ---- cloud profiles ------------------------------------------------------
@@ -394,6 +387,19 @@ class SettingsStore(private val context: Context) {
     suspend fun setLocalOutputUri(value: String?) =
         context.settingsDataStore.edit {
             if (value == null) it.remove(Keys.LOCAL_OUTPUT_URI) else it[Keys.LOCAL_OUTPUT_URI] = value
+        }
+
+    /** SAF tree used as the target when decrypting containers. */
+    val localDecryptOutputUri: Flow<String?> =
+        context.settingsDataStore.data.map { it[Keys.LOCAL_DECRYPT_OUTPUT_URI] }
+
+    suspend fun setLocalDecryptOutputUri(value: String?) =
+        context.settingsDataStore.edit {
+            if (value == null) {
+                it.remove(Keys.LOCAL_DECRYPT_OUTPUT_URI)
+            } else {
+                it[Keys.LOCAL_DECRYPT_OUTPUT_URI] = value
+            }
         }
 
     companion object {

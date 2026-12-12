@@ -77,6 +77,26 @@
           <button class="ghost sm" type="button" @click="$router.push('/profiles?tab=local')">
             {{ $t('local.manageConfigs') }}
           </button>
+          <!-- Far right, where a view switch belongs: it changes how the folder
+               is drawn, not what happens to it. -->
+          <div class="segmented">
+            <button
+              type="button"
+              :class="{ on: view === 'grid' }"
+              :title="$t('files.gridView')"
+              @click="view = 'grid'"
+            >
+              {{ $t('files.grid') }}
+            </button>
+            <button
+              type="button"
+              :class="{ on: view === 'list' }"
+              :title="$t('files.listView')"
+              @click="view = 'list'"
+            >
+              {{ $t('files.list') }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -138,6 +158,48 @@
           :title="$t('files.emptyDirTitle')"
           :description="$t('local.emptyDirDesc')"
         />
+
+        <div v-else-if="view === 'grid'" class="grid" @click.self="clearSelection">
+          <button
+            v-for="(entry, i) in local.entries"
+            :key="entry.storedName"
+            class="tile stagger-in"
+            :class="{ selected: selected.has(entry.path) }"
+            :style="{ '--i': i }"
+            type="button"
+            :title="entry.name"
+            :aria-pressed="selectMode ? selected.has(entry.path) : undefined"
+            @click="onRowClick($event, entry)"
+            @contextmenu.prevent.stop="openMenu($event, entry)"
+          >
+            <div class="art">
+              <span v-if="selectMode" class="check" aria-hidden="true">
+                {{ selected.has(entry.path) ? '✓' : '' }}
+              </span>
+              <span class="glyph" aria-hidden="true">
+                <IconImage v-if="entry.kind === 'image'" />
+                <template v-else>{{ glyph(entry) }}</template>
+              </span>
+              <span v-if="entry.kind === 'video' && !entry.locked" class="play-badge" aria-hidden="true">
+                ▶
+              </span>
+              <!-- Only the states worth noticing: most entries here are containers,
+                   so stamping "encrypted" on every tile would be noise. Text tags
+                   are a list-view affordance; a tile only has room for marks. -->
+              <span
+                v-if="entry.locked || !entry.encrypted"
+                class="badge badge-file tile-tag"
+                :class="tagClass(entry)"
+              >
+                {{ tagLabel(entry) }}
+              </span>
+              <span v-if="!entry.isDir && entry.size" class="badge badge-file size-badge mono">
+                {{ formatSize(entry.size) }}
+              </span>
+            </div>
+            <div class="label">{{ entry.name }}</div>
+          </button>
+        </div>
 
         <div v-else class="rows" @click.self="clearSelection">
           <button
@@ -201,6 +263,7 @@
         :description="$t('files.renameDesc')"
         :placeholder="$t('files.newNamePlaceholder')"
         :initial-value="rename.target?.name || ''"
+        :select-stem="!rename.target?.isDir"
         :confirm-text="$t('files.rename')"
         :busy="rename.busy"
         :error="rename.error"
@@ -256,6 +319,16 @@ import { t } from '../i18n.js'
 
 const password = ref('')
 const busy = ref(false)
+
+/**
+ * Grid or list, the same pair the cloud library offers.
+ *
+ * Local entries have no stored preview — a container's artwork would cost a
+ * decrypt per tile — so the grid shows type glyphs rather than thumbnails. It
+ * still reads faster for browsing a folder; the list stays the place to compare
+ * names, tags and sizes.
+ */
+const view = ref('grid')
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
@@ -1020,6 +1093,154 @@ function glyph(entry) {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Same control as the cloud library's toolbar. */
+.segmented {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  border-radius: 0;
+}
+
+.segmented button.on {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* Same tile metrics as the cloud library: a 150 px floor so names stay legible
+   at any window width, and a tight gap that belongs to the artwork, not the row. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* Chromium's UA stylesheet centres a <button>'s contents, so flex items never
+     stretch. The artwork box has only absolutely positioned children and thus no
+     content width — without this its width (and the square) collapses to 0. */
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.tile:hover {
+  background: var(--panel);
+  border-color: var(--line);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+
+/* A marked tile reads through its frame: the artwork already fills the box, so
+   a tinted background alone would be invisible in the grid. */
+.tile.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.tile.selected:hover {
+  border-color: var(--accent);
+}
+
+.art {
+  position: relative;
+  /* Definite width + aspect ratio: the glyph is absolutely positioned, so the
+     box has no in-flow content to derive a size from. */
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-soft);
+  overflow: hidden;
+}
+
+.art .glyph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: auto;
+  font-size: 26px;
+  opacity: 0.55;
+}
+
+.art .badge {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* Picking mode: the checkbox is in flow for rows and pinned to the artwork
+   here, so it never changes the size of the tile. */
+.art .check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
+  background: rgba(0, 0, 0, 0.4);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+/* Play ring: a video tile reads as video before anything is opened. */
+.play-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding-left: 3px;
+  font-size: 13px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  backdrop-filter: blur(4px);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.tile-tag {
+  top: 6px;
+  right: 6px;
+  padding: 2px 5px;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.size-badge {
+  right: 6px;
+  bottom: 6px;
+}
+
+/* Two lines of name, like the cloud tile: the artwork carries the metadata, so
+   the name never has to shrink to a single unreadable line. */
+.label {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
 }
 
 .rows {

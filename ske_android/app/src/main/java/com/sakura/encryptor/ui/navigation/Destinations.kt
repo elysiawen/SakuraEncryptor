@@ -15,8 +15,17 @@ object Routes {
     const val TRANSFERS = "transfers"
     const val SETTINGS = "settings"
 
-    /** Cloud profile management. */
-    const val PROFILES = "profiles"
+    /**
+     * Profile management, opening on the cloud or the local half.
+     *
+     * The local browser links straight to the local tab, so the entry that says
+     * "配置" lands where the local libraries are managed rather than on the
+     * cloud list.
+     */
+    const val PROFILES_ARG_TAB = "tab"
+    const val PROFILES = "profiles?$PROFILES_ARG_TAB={$PROFILES_ARG_TAB}"
+
+    fun profiles(tab: String = "cloud"): String = "profiles?$PROFILES_ARG_TAB=$tab"
 
     /** Storages of the embedded OpenList server. */
     const val OPENLIST_STORAGE = "openlist_storage"

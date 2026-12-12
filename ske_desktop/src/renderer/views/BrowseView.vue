@@ -90,18 +90,18 @@
             <button
               type="button"
               :class="{ on: view === 'grid' }"
-              :title="$t('browse.gridView')"
+              :title="$t('files.gridView')"
               @click="view = 'grid'"
             >
-              {{ $t('browse.grid') }}
+              {{ $t('files.grid') }}
             </button>
             <button
               type="button"
               :class="{ on: view === 'list' }"
-              :title="$t('browse.listView')"
+              :title="$t('files.listView')"
               @click="view = 'list'"
             >
-              {{ $t('browse.list') }}
+              {{ $t('files.list') }}
             </button>
           </div>
         </div>
@@ -278,6 +278,7 @@
         :description="$t('files.renameDesc')"
         :placeholder="$t('files.newNamePlaceholder')"
         :initial-value="rename.target?.name || ''"
+        :select-stem="!rename.target?.isDir"
         :confirm-text="$t('files.rename')"
         :busy="rename.busy"
         :error="rename.error"

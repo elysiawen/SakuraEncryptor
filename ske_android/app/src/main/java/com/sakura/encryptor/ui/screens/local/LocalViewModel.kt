@@ -12,8 +12,8 @@ import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.local.CryptoNotifications
 import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.local.LocalSkeStore
+import com.sakura.encryptor.core.local.LocalLibraryRepository
 import com.sakura.encryptor.core.media.PreviewLoader
-import com.sakura.encryptor.core.security.KeyStoreManager
 import com.sakura.encryptor.core.session.NameKeyCache
 import com.sakura.encryptor.core.session.VaultSession
 import com.sakura.encryptor.core.util.DisplayNameOrder
@@ -22,7 +22,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -36,9 +35,9 @@ class LocalViewModel(
     private val settings: SettingsStore,
     private val runner: CryptoTaskRunner,
     private val localVault: VaultSession,
-    private val keyStore: KeyStoreManager,
     private val notifications: CryptoNotifications,
     private val previews: PreviewLoader,
+    private val libraries: LocalLibraryRepository,
 ) : ViewModel() {
 
     data class UiState(
@@ -68,24 +67,34 @@ class LocalViewModel(
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
-    private var cachedNameKey: ByteArray? = null
-
     init {
         localVault.addOnLockListener {
-            cachedNameKey = null
             _state.update {
                 it.copy(entries = emptyList(), displayNames = emptyMap(), error = null)
             }
         }
 
         viewModelScope.launch {
-            _rememberDefault.value = settings.localRememberPassword.first()
+            // The unlock dialog's "remember" default now comes from the active
+            // library's own row; there is no global local-password setting.
+            _rememberDefault.value = libraries.active()?.remember ?: false
 
-            val stored = settings.localTreeUri.first()
-            if (!stored.isNullOrEmpty()) {
-                _state.update { it.copy(treeUri = stored) }
-                // Listing works without the password; only file *names* need it.
-                refresh()
+            // The folder can change while this screen is alive — activating a
+            // saved local library in the profile screen does exactly that — so
+            // the tree uri is followed rather than read once. A cleared uri
+            // (the active library was deleted) empties the list instead of
+            // leaving the removed folder on screen.
+            settings.localTreeUri.collect { stored ->
+                val normalized = stored?.takeIf { it.isNotBlank() }
+                if (normalized == _state.value.treeUri) return@collect
+                if (normalized == null) {
+                    _state.update {
+                        it.copy(treeUri = null, entries = emptyList(), displayNames = emptyMap(), error = null)
+                    }
+                } else {
+                    _state.update { it.copy(treeUri = normalized) }
+                    refresh()
+                }
             }
         }
 
@@ -101,27 +110,24 @@ class LocalViewModel(
     /** Unlock the standalone local password, optionally remembering it. */
     suspend fun unlock(password: String, remember: Boolean) {
         localVault.unlock(password)
-        settings.setLocalRememberPassword(remember)
-        settings.setLocalSealedPassword(if (remember) keyStore.seal(password) else null)
+        // The active library's own row is the only place a password can now be
+        // remembered; a folder without a config simply is not remembered.
+        libraries.active()?.let { active ->
+            libraries.rememberPassword(active.id, password, remember)
+        }
         refresh()
     }
 
     /**
      * The deterministic file-name key for the standalone local password.
      *
-     * Derived on a background thread and shared process-wide, so it survives
-     * tab switches without repeating the expensive PBKDF2 run.
+     * Looked up in [NameKeyCache], which is keyed by the password itself. A
+     * view-model-local cache (the previous approach) kept the key of whichever
+     * password was active first, so switching to a second local library — an
+     * unlock, not a lock — left the old key in place and decrypted every name
+     * to garbage.
      */
-    private suspend fun nameKey(): ByteArray =
-        cachedNameKey ?: NameKeyCache.get(localVault.requirePassword()).also { cachedNameKey = it }
-
-    fun onTreeSelected(uri: Uri) {
-        viewModelScope.launch {
-            settings.setLocalTreeUri(uri.toString())
-            _state.update { it.copy(treeUri = uri.toString()) }
-            refresh()
-        }
-    }
+    private suspend fun nameKey(): ByteArray = NameKeyCache.get(localVault.requirePassword())
 
     /** Called once the local vault becomes unlocked, to populate a chosen folder. */
     fun onUnlocked() = refresh()

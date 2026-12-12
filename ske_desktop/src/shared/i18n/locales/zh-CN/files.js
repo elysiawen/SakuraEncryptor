@@ -12,6 +12,12 @@ export default {
   clearSelection: '取消选择',
   selectedCount: '已选 {count} 项',
 
+  /** How the listing is drawn; both libraries offer the same two views. */
+  gridView: '网格视图',
+  listView: '列表视图',
+  grid: '网格',
+  list: '列表',
+
   download: '下载',
   downloadFolder: '下载文件夹',
   downloadItems: '下载 {count} 项',

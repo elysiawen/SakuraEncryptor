@@ -3,15 +3,12 @@ package com.sakura.encryptor.ui.screens.local
 import com.sakura.encryptor.R
 import com.sakura.encryptor.ui.i18n.t
 
-import android.content.Intent
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.sakura.encryptor.core.player.MetadataReader
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +39,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +88,7 @@ import com.sakura.encryptor.ui.util.formatBytes
 fun LocalScreen(
     onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String, kind: MediaKind?) -> Unit,
     onOpenDrawer: () -> Unit,
+    onManageLocal: () -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -103,9 +102,9 @@ fun LocalScreen(
             settings = container.settings,
             runner = container.cryptoTaskRunner,
             localVault = container.localVault,
-            keyStore = container.keyStore,
             notifications = container.cryptoNotifications,
             previews = container.previewLoader,
+            libraries = container.localLibraryRepository,
         )
     }
 
@@ -126,20 +125,6 @@ fun LocalScreen(
 
     // A file the user tried to play before unlocking; played once names resolve.
     var pendingPlay by remember { mutableStateOf<LocalSkeStore.LocalEntry?>(null) }
-
-    val treePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-            viewModel.onTreeSelected(uri)
-        }
-    }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { text ->
@@ -248,8 +233,8 @@ fun LocalScreen(
                         Icon(Icons.Rounded.Refresh, contentDescription = t(R.string.browse_refresh))
                     }
                 }
-                IconButton(onClick = { treePicker.launch(null) }) {
-                    Icon(Icons.Rounded.FolderOpen, contentDescription = t(R.string.local_choose_folder2))
+                IconButton(onClick = onManageLocal) {
+                    Icon(Icons.Rounded.Settings, contentDescription = t(R.string.local_profile_config_entry))
                 }
             },
         )
@@ -257,10 +242,10 @@ fun LocalScreen(
         when {
             state.treeUri == null -> StateMessage(
                 icon = Icons.Rounded.FolderOpen,
-                title = t(R.string.local_choose_folder),
-                message = t(R.string.local_grant_folder_play_media_ske_needs),
-                actionLabel = t(R.string.local_choose_folder2),
-                onAction = { treePicker.launch(null) },
+                title = t(R.string.local_no_folder_title),
+                message = t(R.string.local_configure_folder_hint),
+                actionLabel = t(R.string.local_profile_config_entry),
+                onAction = onManageLocal,
             )
 
             state.isLoading -> LoadingState(t(R.string.local_scanning_folder))
@@ -269,8 +254,8 @@ fun LocalScreen(
                 icon = Icons.Rounded.FolderOpen,
                 title = t(R.string.local_cannot_read_folder),
                 message = state.error,
-                actionLabel = t(R.string.local_choose_again),
-                onAction = { treePicker.launch(null) },
+                actionLabel = t(R.string.local_profile_config_entry),
+                onAction = onManageLocal,
             )
 
             state.entries.isEmpty() -> StateMessage(

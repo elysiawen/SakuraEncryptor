@@ -4,6 +4,7 @@
  */
 import browse from './browse.js'
 import common from './common.js'
+import decrypt from './decrypt.js'
 import diagnostics from './diagnostics.js'
 import dialogs from './dialogs.js'
 import downloads from './downloads.js'
@@ -26,6 +27,7 @@ import tray from './tray.js'
 export default {
   browse,
   common,
+  decrypt,
   diagnostics,
   dialogs,
   downloads,

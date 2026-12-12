@@ -40,4 +40,29 @@
     <string name="profiles_server_type">Server type</string>
     <string name="profiles_use">In use</string>
     <string name="profiles_username">Username</string>
+
+    <!-- Local libraries: the offline counterpart of a cloud profile. -->
+    <string name="local_profile_cloud">Cloud</string>
+    <string name="local_profile_local">Local</string>
+    <string name="local_profile_title">Local libraries</string>
+    <string name="local_profile_add">Add local library</string>
+    <string name="local_profile_edit">Edit local library</string>
+    <string name="local_profile_name">Library name</string>
+    <string name="local_profile_name_placeholder">e.g. Phone gallery</string>
+    <string name="local_profile_folder">Folder</string>
+    <string name="local_profile_folder_missing">No folder chosen</string>
+    <string name="local_profile_password">Local password</string>
+    <string name="local_profile_password_saved_keep">Password saved; leave blank to keep it</string>
+    <string name="local_profile_remember">Remember password</string>
+    <string name="local_profile_same_folder">This folder is already used by another local library</string>
+    <string name="local_profile_unnamed_library">Unnamed library</string>
+    <string name="local_profile_delete_title">Delete local library?</string>
+    <string name="local_profile_delete_message">This deletes \"%1$s\" and its saved password; files in the folder are untouched.</string>
+    <string name="local_profile_active_deleted_locks">Deleting the active library also locks the local session.</string>
+    <string name="local_profile_no_libraries">No local libraries yet</string>
+    <string name="local_profile_empty_hint">A local library is one granted folder plus its own password. Add several and switch anytime; none is needed for cloud-only use.</string>
+    <string name="local_profile_password_remembered">Password remembered</string>
+    <string name="local_profile_password_required">Password required to switch</string>
+    <string name="local_profile_config_entry">Configuration</string>
+    <string name="local_profile_folder_required">Choose a folder first</string>
 </resources>

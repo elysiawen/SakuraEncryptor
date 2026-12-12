@@ -9,13 +9,17 @@
  *
  * Plaintext on disk is the one place the zero-knowledge design makes an
  * exception, and only when the user explicitly asks for it.
+ *
+ * The workbench's own entry point — a container or folder picked from anywhere
+ * on disk, with a password the user typed — lives in `decrypt-workbench.js`.
+ * This class only writes what it is handed.
  */
 import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import { t } from './i18n.js'
 import path from 'node:path'
-import { deriveNameKey, tryDecryptName } from './ske-names.js'
-import { looksLikeContainer, parsePrefix, PROBE_SIZE, readThumbnail } from './ske-format.js'
+import { writeCover } from './cover-export.js'
+import { safeSegment, uniquePath } from './fs-names.js'
 
 /**
  * Two at a time for the same reason as encryption jobs: AES-GCM saturates a
@@ -24,92 +28,6 @@ import { looksLikeContainer, parsePrefix, PROBE_SIZE, readThumbnail } from './sk
  */
 const DEFAULT_CONCURRENT = 2
 const EMIT_INTERVAL_MS = 150
-
-/**
- * One path component that is safe to create inside the chosen download folder.
- *
- * Names come from the storage, not from this app, so a separator or a `..`
- * would rebuild the tree somewhere other than the folder the user picked.
- */
-function safeSegment(value) {
-  const name = String(value ?? '')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-    .trim()
-  return !name || name === '.' || name === '..' ? '_' : name
-}
-
-/**
- * The real name behind a container the user picked outside a library.
- *
- * There is no listing to read a decrypted name from, so the password doubles as
- * the key to the name: containers are stored under an encrypted token on purpose.
- */
-function plainName(name, password) {
-  return tryDecryptName(name, deriveNameKey(password)) || name.replace(/\.ske$/i, '')
-}
-
-/**
- * A local file shaped like the reader's `{ size, read }` source.
- *
- * Only probes and previews use it: a container's preview sits right after the
- * header, so this never touches the encrypted body.
- */
-async function openFileSource(filePath) {
-  const handle = await fsp.open(filePath, 'r')
-  const { size } = await handle.stat()
-  return {
-    size,
-    read: async (offset, length) => {
-      const buffer = Buffer.alloc(length)
-      const { bytesRead } = await handle.read(buffer, 0, length, offset)
-      return buffer.subarray(0, bytesRead)
-    },
-    close: () => handle.close(),
-  }
-}
-
-/**
- * Read a local file's container header, or null when it is not a container.
- *
- * The extension is no guide: a library stores containers under the encrypted
- * token itself, without `.ske`, so only the magic bytes are trustworthy.
- */
-async function probeContainer(filePath) {
-  let source = null
-  try {
-    source = await openFileSource(filePath)
-    const probe = await source.read(0, PROBE_SIZE)
-    if (!looksLikeContainer(probe)) return null
-    return parsePrefix(probe)
-  } catch {
-    return null
-  } finally {
-    await source?.close().catch(() => {})
-  }
-}
-
-/** True when a container carries a preview, decided by its header alone. */
-async function hasPreview(filePath) {
-  const prefix = await probeContainer(filePath)
-  return !!prefix && prefix.thumbLen > 0
-}
-
-/** Pick a free name: `movie.mp4`, `movie (2).mp4`, … */
-async function uniquePath(dir, name) {
-  const { name: base, ext } = path.parse(name)
-  let candidate = path.join(dir, name)
-  let counter = 1
-
-  for (;;) {
-    try {
-      await fsp.access(candidate)
-    } catch {
-      return candidate
-    }
-    counter += 1
-    candidate = path.join(dir, `${base} (${counter})${ext}`)
-  }
-}
 
 export class DownloadQueue {
   /**
@@ -219,7 +137,7 @@ export class DownloadQueue {
     this.history?.remember(this.#record(job))
   }
 
-  add({ mode = 'cloud', sessionId = '', path: plainPath, name, destDir, password = '', exportCover = false } = {}) {
+  add({ mode = 'cloud', sessionId = '', path: plainPath, name, outputName = '', destDir, password = '', exportCover = false } = {}) {
     if (!plainPath) throw new Error(t('errors.pathMissing'))
     if (!destDir) throw new Error(t('errors.needDownloadDir'))
 
@@ -229,6 +147,10 @@ export class DownloadQueue {
       sessionId,
       path: plainPath,
       name: name || path.posix.basename(plainPath),
+      // The name to write on disk, when it differs from `name`: a workbench
+      // container is stored under an encrypted token, and the password is the
+      // key to the real one.
+      outputName: String(outputName || ''),
       destDir,
       // Only the workbench's decrypt panel passes one: it decrypts files that
       // are not inside a configured library, so there is no session key to
@@ -285,146 +207,9 @@ export class DownloadQueue {
     return { folder: root, queued: found.files.length, skipped: found.skipped }
   }
 
-  /**
-   * Queue a container or a whole folder picked from anywhere on disk.
-   *
-   * `addFolder` walks a library or cloud folder, where names come from a listing
-   * that is already decrypted. This one has nothing but the password: folder
-   * names are encrypted too, so they are decrypted with the same key and the tree
-   * is rebuilt under the real names. Non-containers are left alone — they are
-   * already plaintext.
-   */
-  async addTree({ path: treePath, destDir, password, coverPaths = [] } = {}) {
-    if (!treePath) throw new Error(t('errors.pathMissing'))
-    if (!destDir) throw new Error(t('errors.needDownloadDir'))
-    if (!password) throw new Error(t('errors.needSecret'))
-
-    const stats = await fsp.stat(treePath).catch(() => null)
-    if (!stats) throw new Error(t('errors.pathMissing'))
-
-    const key = deriveNameKey(password)
-    const covers = new Set(coverPaths)
-    const ids = []
-
-    if (stats.isFile()) {
-      if (!(await probeContainer(treePath))) throw new Error(t('errors.notAContainer'))
-      const row = this.add({
-        mode: 'local',
-        path: treePath,
-        name: path.basename(treePath),
-        destDir,
-        password,
-        exportCover: covers.has(treePath),
-      })
-      return { ids: [row.id], queued: 1, skipped: 0 }
-    }
-
-    const base = path.basename(treePath) || 'decrypted'
-    const root = safeSegment(tryDecryptName(base, key) || base)
-    const found = { files: [], skipped: 0 }
-    await this.#walkTree(treePath, [], found, key, new Set())
-
-    if (!found.files.length) throw new Error(t('errors.folderNothingDownloadable'))
-
-    for (const file of found.files) {
-      const row = this.add({
-        mode: 'local',
-        path: file.path,
-        name: path.basename(file.path),
-        destDir: path.join(destDir, root, ...file.segments),
-        password,
-        exportCover: covers.has(file.path),
-      })
-      ids.push(row.id)
-    }
-
-    return { ids, queued: ids.length, skipped: found.skipped }
-  }
-
-  /**
-   * List the containers under the given paths, and which of them have a preview.
-   *
-   * Only headers are read, so a password is optional: the preview envelope's
-   * length is public. When one is given, the encrypted names are turned back into
-   * real ones — the envelope scan alone cannot decrypt a name.
-   */
-  async scanCovers({ paths = [], password = '' } = {}) {
-    const entries = []
-    for (const item of paths) {
-      await this.#collectContainers(item, entries, new Set())
-    }
-
-    const key = password ? deriveNameKey(password) : null
-    for (const entry of entries) {
-      if (key) {
-        const plain = tryDecryptName(path.basename(entry.path), key)
-        if (plain) entry.name = plain
-      }
-      entry.hasCover = await hasPreview(entry.path)
-    }
-    return entries
-  }
-
-  async #collectContainers(targetPath, entries, seen) {
-    const stats = await fsp.stat(targetPath).catch(() => null)
-    if (!stats) return
-
-    if (stats.isFile()) {
-      if (await probeContainer(targetPath)) {
-        entries.push({ path: targetPath, name: path.basename(targetPath), hasCover: false })
-      }
-      return
-    }
-
-    if (!stats.isDirectory() || seen.has(targetPath)) return
-    seen.add(targetPath)
-
-    let children = []
-    try {
-      children = await fsp.readdir(targetPath, { withFileTypes: true })
-    } catch {
-      return
-    }
-
-    for (const child of children) {
-      const full = path.join(targetPath, child.name)
-      if (child.isDirectory()) await this.#collectContainers(full, entries, seen)
-      else if (child.isFile() && (await probeContainer(full))) {
-        entries.push({ path: full, name: child.name, hasCover: false })
-      }
-    }
-  }
-
-  /** Walk a folder picked outside any library, rebuilding the tree by real name. */
-  async #walkTree(dirPath, segments, found, key, seen) {
-    if (seen.has(dirPath)) return
-    seen.add(dirPath)
-
-    let entries = []
-    try {
-      entries = await fsp.readdir(dirPath, { withFileTypes: true })
-    } catch {
-      found.skipped += 1
-      return
-    }
-
-    for (const entry of entries) {
-      const full = path.join(dirPath, entry.name)
-      if (entry.isDirectory()) {
-        const name = safeSegment(tryDecryptName(entry.name, key) || entry.name)
-        await this.#walkTree(full, [...segments, name], found, key, seen)
-        continue
-      }
-      if (!entry.isFile() || !(await probeContainer(full))) {
-        found.skipped += 1
-        continue
-      }
-      found.files.push({ path: full, segments })
-    }
-  }
-
   /** Depth-first walk of one folder; `seen` keeps a looping mount from hanging. */
-  async #collect(mode, sessionId, dirPath, segments, found, seen) {    if (seen.has(dirPath)) return
+  async #collect(mode, sessionId, dirPath, segments, found, seen) {
+    if (seen.has(dirPath)) return
     seen.add(dirPath)
 
     const listing =
@@ -505,7 +290,7 @@ export class DownloadQueue {
       mediaId = info.id
       job.totalBytes = info.size
 
-      outPath = await uniquePath(job.destDir, job.password ? plainName(job.name, job.password) : job.name)
+      outPath = await uniquePath(job.destDir, job.outputName || job.name)
       job.outPath = outPath
       this.#scheduleEmit()
 
@@ -524,7 +309,13 @@ export class DownloadQueue {
       job.status = 'done'
       // The preview is a nice-to-have: failing to write it must not fail a
       // successful decryption.
-      if (job.exportCover) await this.#writeCover(job).catch(() => {})
+      if (job.exportCover) {
+        await writeCover({
+          containerPath: job.path,
+          outPath: job.outPath,
+          password: job.password,
+        }).catch(() => {})
+      }
     } catch (err) {
       job.status = controller.signal.aborted ? 'cancelled' : 'failed'
       job.error = err.message
@@ -539,28 +330,6 @@ export class DownloadQueue {
       job.finishedAt = Date.now()
       this.#remember(job)
       this.#scheduleEmit()
-    }
-  }
-
-  /**
-   * Write the container's preview next to the plaintext file.
-   *
-   * The preview is a JPEG envelope inside the container, unlocked by the same
-   * password, so exporting it costs one more header read and no extra key.
-   */
-  async #writeCover(job) {
-    if (!job.outPath || !job.password) return
-
-    let source = null
-    try {
-      source = await openFileSource(path.resolve(job.path))
-      const thumbnail = await readThumbnail(source, job.password)
-      if (!thumbnail) return
-      const name = `${path.parse(job.outPath).name}.jpg`
-      const coverPath = await uniquePath(path.dirname(job.outPath), name)
-      await fsp.writeFile(coverPath, thumbnail)
-    } finally {
-      await source?.close().catch(() => {})
     }
   }
 

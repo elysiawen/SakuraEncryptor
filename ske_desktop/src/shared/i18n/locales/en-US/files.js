@@ -12,6 +12,12 @@ export default {
   clearSelection: 'Clear selection',
   selectedCount: '{count} selected',
 
+  /** How the listing is drawn; both libraries offer the same two views. */
+  gridView: 'Grid view',
+  listView: 'List view',
+  grid: 'Grid',
+  list: 'List',
+
   download: 'Download',
   downloadFolder: 'Download folder',
   downloadItems: 'Download {count} items',

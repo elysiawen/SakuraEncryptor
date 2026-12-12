@@ -9,8 +9,8 @@
 <template>
   <AppDialog
     :visible="visible"
-    :title="t('encrypt.coverExportTitle')"
-    :description="t('encrypt.coverExportHint')"
+    :title="t('decrypt.coverExportTitle')"
+    :description="t('decrypt.coverExportHint')"
     :width="620"
     @cancel="close"
   >
@@ -30,22 +30,22 @@
           />
           <span class="name" :title="entry.path">{{ entry.name }}</span>
         </label>
-        <span v-if="entry.hasCover" class="badge">{{ t('encrypt.coverExportHas') }}</span>
-        <span v-else class="meta">{{ t('encrypt.coverExportNone') }}</span>
+        <span v-if="entry.hasCover" class="badge">{{ t('decrypt.coverExportHas') }}</span>
+        <span v-else class="meta">{{ t('decrypt.coverExportNone') }}</span>
       </li>
     </ul>
 
-    <p v-if="!entries.length" class="meta empty">{{ t('encrypt.coverExportEmpty') }}</p>
+    <p v-if="!entries.length" class="meta empty">{{ t('decrypt.coverExportEmpty') }}</p>
 
     <template #footer>
       <button class="ghost" type="button" @click="pickAll(true)">
-        {{ t('encrypt.coverExportAll') }}
+        {{ t('decrypt.coverExportAll') }}
       </button>
       <button class="ghost" type="button" @click="pickAll(false)">
-        {{ t('encrypt.coverExportClear') }}
+        {{ t('decrypt.coverExportClear') }}
       </button>
       <button class="primary" type="button" @click="confirm">
-        {{ t('encrypt.coverExportConfirm') }}
+        {{ t('decrypt.coverExportConfirm') }}
       </button>
     </template>
   </AppDialog>

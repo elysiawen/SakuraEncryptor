@@ -15,6 +15,19 @@ export default {
   retry: 'Retry',
   processing: 'Processing…',
 
+  /** Form and queue words the workbench's two halves both use. */
+  choose: 'Choose',
+  pickFolder: 'Choose folder',
+  clearFinished: 'Clear finished',
+  outputDirPlaceholder: 'Choose an output folder',
+  dropUnreadable: 'Could not read the dropped file paths',
+
+  /** Queue row states the encrypt and decrypt panels both show. */
+  statusQueued: 'Queued',
+  statusDone: 'Done',
+  statusCancelled: 'Cancelled',
+  statusFailed: 'Failed',
+
   /** First segment of a breadcrumb trail, and the library's own root folder. */
   root: 'Root',
 

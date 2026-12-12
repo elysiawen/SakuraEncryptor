@@ -37,10 +37,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * Compact prompt for the standalone local password, with a "remember" opt-in.
+ * Compact prompt for the standalone local password.
  *
  * Shown on demand — from the local browser or the encrypt screen — rather than
- * blocking either screen up front.
+ * blocking either screen up front. [showRemember] is false for the encrypt
+ * workbench, which deliberately never stores its password: a key that can
+ * decrypt everything should not sit on disk just because a checkbox was left
+ * ticked once.
  */
 @Composable
 fun LocalUnlockDialog(
@@ -52,11 +55,13 @@ fun LocalUnlockDialog(
     message: String = t(R.string.components_local_ske_files_use_their_own),
     /** Label of the confirm action, e.g. "解锁" when browsing or "加密" when encrypting. */
     confirmLabel: String = t(R.string.components_unlock),
+    /** Whether to offer the "remember password" opt-in at all. */
+    showRemember: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
 
     var password by remember { mutableStateOf("") }
-    var remember by remember(initialRemember) { mutableStateOf(initialRemember) }
+    var remember by remember(initialRemember) { mutableStateOf(initialRemember && showRemember) }
     var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -106,19 +111,21 @@ fun LocalUnlockDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(t(R.string.components_remember_password), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = t(R.string.components_sealed_android_keystore),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                if (showRemember) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(t(R.string.components_remember_password), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = t(R.string.components_sealed_android_keystore),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = remember, onCheckedChange = { remember = it })
                     }
-                    Switch(checked = remember, onCheckedChange = { remember = it })
                 }
                 if (error != null) {
                     Spacer(Modifier.height(10.dp))
@@ -139,7 +146,7 @@ fun LocalUnlockDialog(
                     }
                     busy = true
                     scope.launch {
-                        runCatching { onSubmit(password, remember) }
+                        runCatching { onSubmit(password, if (showRemember) remember else false) }
                             .onSuccess {
                                 busy = false
                                 onUnlocked()

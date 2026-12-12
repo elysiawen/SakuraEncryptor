@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,7 +66,6 @@ import com.sakura.encryptor.core.crypto.SkeCrypto
 import com.sakura.encryptor.core.local.CryptoNotifications
 import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.local.CryptoTaskService
-import com.sakura.encryptor.core.security.KeyStoreManager
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
@@ -110,7 +110,6 @@ class EncryptViewModel(
     private val settings: SettingsStore,
     private val runner: CryptoTaskRunner,
     private val localVault: VaultSession,
-    private val keyStore: KeyStoreManager,
     private val notifications: CryptoNotifications,
     private val context: Context,
 ) : ViewModel() {
@@ -249,15 +248,11 @@ class EncryptViewModel(
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private val _rememberDefault = MutableStateFlow(false)
-    val rememberDefault: StateFlow<Boolean> = _rememberDefault.asStateFlow()
-
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages = _messages.receiveAsFlow()
 
     init {
         viewModelScope.launch {
-            _rememberDefault.value = settings.localRememberPassword.first()
             _state.update { it.copy(outputUri = settings.localOutputUri.first()) }
         }
     }
@@ -269,11 +264,14 @@ class EncryptViewModel(
         }
     }
 
-    /** Unlock the local password, optionally remembering it. */
-    suspend fun unlock(password: String, remember: Boolean) {
+    /**
+     * Unlock the local password for this session only.
+     *
+     * Encryption keys the whole library, so the password is deliberately not
+     * sealed to disk: it lives in memory until the vault is locked again.
+     */
+    suspend fun unlock(password: String) {
         localVault.unlock(password)
-        settings.setLocalRememberPassword(remember)
-        settings.setLocalSealedPassword(if (remember) keyStore.seal(password) else null)
     }
 
     // ── Staging ─────────────────────────────────────────────────
@@ -567,14 +565,12 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
             settings = container.settings,
             runner = container.cryptoTaskRunner,
             localVault = container.localVault,
-            keyStore = container.keyStore,
             notifications = container.cryptoNotifications,
             context = context,
         )
     }
 
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val rememberDefault by viewModel.rememberDefault.collectAsStateWithLifecycle()
     val container = appContainer()
     val unlocked by container.localVault.isUnlockedFlow.collectAsStateWithLifecycle()
 
@@ -584,6 +580,10 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
     // was open — the user had to press the button a second time.
     var unlockRequest by remember { mutableStateOf<UnlockRequest?>(null) }
     var mode by remember { mutableStateOf(EncryptMode.FILES) }
+    // Encrypt or decrypt at the top, then files-or-text inside encrypt. Decrypt
+    // has no text mode of its own: text decryption lives in the text panel's
+    // own "decrypt" button, so a second switch here would only repeat it.
+    var workMode by remember { mutableStateOf(WorkMode.ENCRYPT) }
 
     /**
      * The row whose cover is being picked.
@@ -668,32 +668,54 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
             .statusBarsPadding(),
     ) {
         SakuraTopBar(
-            title = t(R.string.app_encrypt),
-            subtitle = when (mode) {
-                EncryptMode.FILES ->
-                    outputLabel?.let { t(R.string.encrypt_output, it) } ?: t(R.string.encrypt_output_folder_chosen)
-
-                EncryptMode.TEXT -> t(R.string.encrypt_text_filenames_share_same_encryption)
+            title = if (workMode == WorkMode.DECRYPT) {
+                t(R.string.encrypt_decrypt)
+            } else {
+                t(R.string.app_encrypt)
+            },
+            subtitle = when {
+                mode == EncryptMode.TEXT -> t(R.string.encrypt_text_filenames_share_same_encryption)
+                workMode == WorkMode.DECRYPT -> t(R.string.decrypt_workbench_subtitle)
+                else -> outputLabel?.let { t(R.string.encrypt_output, it) }
+                    ?: t(R.string.encrypt_output_folder_chosen)
             },
             onMenu = onOpenDrawer,
         )
 
+        // One primary switch for the direction, then a lighter chip row for the
+        // file/text sub-mode. Two equally-wide segmented controls stacked read as
+        // two top-level choices and leave the screen with no clear lead.
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 2.dp),
         ) {
-            EncryptMode.entries.forEachIndexed { index, item ->
+            WorkMode.entries.forEachIndexed { index, item ->
                 SegmentedButton(
-                    selected = mode == item,
-                    onClick = { mode = item },
+                    selected = workMode == item,
+                    onClick = { workMode = item },
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index,
-                        count = EncryptMode.entries.size,
+                        count = WorkMode.entries.size,
                     ),
                 ) {
                     Text(item.label)
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            EncryptMode.entries.forEach { item ->
+                FilterChip(
+                    selected = mode == item,
+                    onClick = { mode = item },
+                    label = { Text(item.label) },
+                )
             }
         }
 
@@ -703,6 +725,14 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
+            // Decrypt keeps its text mode: the shared converter below handles
+            // both directions, so only the file workbench is replaceable here.
+            if (workMode == WorkMode.DECRYPT && mode == EncryptMode.FILES) {
+                DecryptPanel()
+                Spacer(Modifier.height(40.dp))
+                return@Column
+            }
+
             // The text workspace has nothing in common with the file one, so it
             // replaces the content outright instead of nesting inside it.
             if (mode == EncryptMode.TEXT) {
@@ -889,11 +919,12 @@ fun EncryptScreen(onOpenDrawer: () -> Unit) {
 
     unlockRequest?.let { request ->
         LocalUnlockDialog(
-            initialRemember = rememberDefault,
+            initialRemember = false,
+            showRemember = false,
             message = request.message,
             confirmLabel = request.confirmLabel,
             onDismiss = { unlockRequest = null },
-            onSubmit = { password, remember -> viewModel.unlock(password, remember) },
+            onSubmit = { password, _ -> viewModel.unlock(password) },
             onUnlocked = {
                 unlockRequest = null
                 // Finish whatever the user originally pressed.
@@ -955,6 +986,18 @@ private enum class EncryptMode {
         get() = when (this) {
             FILES -> t(R.string.player_files)
             TEXT -> t(R.string.encrypt_text)
+        }
+}
+
+/** Top-level direction: build containers, or get files back out of them. */
+private enum class WorkMode {
+    ENCRYPT,
+    DECRYPT;
+
+    val label: String
+        get() = when (this) {
+            ENCRYPT -> t(R.string.app_encrypt)
+            DECRYPT -> t(R.string.encrypt_decrypt)
         }
 }
 

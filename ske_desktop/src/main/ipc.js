@@ -9,6 +9,7 @@ import { BrowserWindow, app, clipboard, dialog, ipcMain, screen, shell } from 'e
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { listPlayers, playExternal } from './external-player.js'
+import { addTree, scanCovers } from './decrypt-workbench.js'
 import { decryptName, decryptStoredName, deriveNameKey, encryptName } from './ske-names.js'
 import { applyLanguage, currentLocale, t } from './i18n.js'
 import { kindOfMime } from './media-router.js'
@@ -1158,7 +1159,7 @@ export function registerIpc({
     const destDir = payload.destDir || storage.settings.download?.dir || ''
     if (!destDir) throw new Error(t('errors.needDownloadDir'))
 
-    const result = await downloads.addTree({
+    const result = await addTree(downloads, {
       path: payload.path,
       destDir,
       password: payload.password,
@@ -1175,7 +1176,7 @@ export function registerIpc({
    * anything is decrypted.
    */
   handle('downloads:scanCovers', async (_e, payload = {}) => {
-    const entries = await downloads.scanCovers({
+    const entries = await scanCovers({
       paths: Array.isArray(payload.paths) ? payload.paths : [],
       password: payload.password,
     })

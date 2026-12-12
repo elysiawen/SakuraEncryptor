@@ -15,6 +15,7 @@
     "verify:encrypt": "node scripts/verify-encrypt.mjs",
     "verify:transcode": "node scripts/verify-transcode.mjs",
     "verify:transfer": "node --experimental-sqlite scripts/verify-transfer.mjs",
+    "verify:downloads": "node scripts/verify-downloads.mjs",
     "verify:i18n": "node scripts/i18n-audit.mjs",
     "verify:app": "electron scripts/verify-app.mjs",
     "verify:seek": "electron scripts/verify-seek-judgement.cjs",

@@ -80,6 +80,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -778,7 +780,22 @@ private fun RenameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, Boolean) -> Unit,
 ) {
-    var name by remember(entry.raw.name) { mutableStateOf(entry.displayName) }
+    var name by remember(entry.raw.name) {
+        mutableStateOf(
+            TextFieldValue(
+                text = entry.displayName,
+                // Pre-select the part worth editing: the stem of a file, and
+                // the whole name for a folder. Selecting the extension too
+                // meant retyping it correctly every time, which is the kind of
+                // small tax that makes people avoid the feature.
+                selection = if (entry.isDir) {
+                    TextRange(0, entry.displayName.length)
+                } else {
+                    stemSelection(entry.displayName)
+                },
+            ),
+        )
+    }
     // Keep the entry's current form: an encrypted name stays encrypted, a plain
     // one stays plain unless the user opts in.
     var encryptName by remember(entry.raw.name) { mutableStateOf(entry.nameDecrypted) }
@@ -805,14 +822,27 @@ private fun RenameDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name, encryptName) },
-                enabled = name.isNotBlank() && name != entry.displayName,
+                onClick = { onConfirm(name.text, encryptName) },
+                enabled = name.text.isNotBlank() && name.text != entry.displayName,
             ) { Text(t(R.string.browse_rename)) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(t(R.string.security_cancel)) }
         },
     )
+}
+
+/**
+ * The selection a rename dialog opens with: the stem of [name].
+ *
+ * Everything before the last dot is the stem, so "clip.final.mp4" selects
+ * "clip.final". Two cases fall back to selecting the whole name: there is no
+ * dot, or the dot leads it — ".gitignore" is all extension, and selecting an
+ * empty stem would leave the caret at zero with nothing highlighted.
+ */
+private fun stemSelection(name: String): TextRange {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) TextRange(0, dot) else TextRange(0, name.length)
 }
 
 /**

@@ -404,7 +404,7 @@ private fun SakuraNavigation(
                         if (k == null) openPlayer(u, n, s, d) else openPlayerAs(u, n, s, d, k.name)
                     },
                     onOpenDrawer = openDrawer,
-                    onManageProfiles = { navController.navigate(Routes.PROFILES) },
+                    onManageProfiles = { navController.navigate(Routes.profiles()) },
                     onGoLocal = {
                         navController.navigate(Routes.LOCAL) { launchSingleTop = true }
                     },
@@ -417,6 +417,7 @@ private fun SakuraNavigation(
                         if (k == null) openPlayer(u, n, s, d) else openPlayerAs(u, n, s, d, k.name)
                     },
                     onOpenDrawer = openDrawer,
+                    onManageLocal = { navController.navigate(Routes.profiles("local")) },
                 )
             }
 
@@ -430,7 +431,7 @@ private fun SakuraNavigation(
 
             composable(Routes.SETTINGS) {
                 SettingsScreen(
-                    onManageProfiles = { navController.navigate(Routes.PROFILES) },
+                    onManageProfiles = { navController.navigate(Routes.profiles()) },
                     onManageLocalStorage = { navController.navigate(Routes.OPENLIST_STORAGE) },
                     onOpenServerSettings = { navController.navigate(Routes.OPENLIST_SERVER) },
                     onOpenDrawer = openDrawer,
@@ -439,8 +440,17 @@ private fun SakuraNavigation(
 
             embeddedServerDestinations(navController)
 
-            composable(Routes.PROFILES) {
+            composable(
+                route = Routes.PROFILES,
+                arguments = listOf(
+                    navArgument(Routes.PROFILES_ARG_TAB) {
+                        type = NavType.StringType
+                        defaultValue = "cloud"
+                    },
+                ),
+            ) { entry ->
                 ProfilesScreen(
+                    initialTab = entry.arguments?.getString(Routes.PROFILES_ARG_TAB) ?: "cloud",
                     onEditProfile = { id -> navController.navigate(Routes.profileEdit(id)) },
                     onBack = { navController.popBackStack() },
                 )

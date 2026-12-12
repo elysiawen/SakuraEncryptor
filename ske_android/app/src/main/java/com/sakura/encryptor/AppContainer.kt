@@ -14,6 +14,7 @@ import com.sakura.encryptor.core.download.DownloadManager
 import com.sakura.encryptor.core.local.CryptoNotifications
 import com.sakura.encryptor.core.local.CryptoTaskRunner
 import com.sakura.encryptor.core.local.LocalSkeStore
+import com.sakura.encryptor.core.local.LocalLibraryRepository
 import com.sakura.encryptor.core.media.PreviewCache
 import com.sakura.encryptor.core.media.PreviewLoader
 import com.sakura.encryptor.core.media.ReaderPageCache
@@ -237,6 +238,16 @@ class AppContainer(private val appContext: Context) {
     val cryptoNotifications: CryptoNotifications by lazy { CryptoNotifications(appContext) }
     val localSkeStore: LocalSkeStore by lazy { LocalSkeStore(appContext) }
 
+    /** Saved local folders, each with its own password. */
+    val localLibraryRepository: LocalLibraryRepository by lazy {
+        LocalLibraryRepository(
+            dao = database.localLibraryDao(),
+            settings = settings,
+            keyStore = keyStore,
+            localVault = localVault,
+        )
+    }
+
     val downloadManager: DownloadManager by lazy {
         DownloadManager(appContext, database, remoteRepository, vault, okHttpClient)
     }
@@ -302,15 +313,14 @@ class AppContainer(private val appContext: Context) {
             }
         }
 
-        // Restore the local password when the user asked us to remember it.
+        // Restore the active local library's password, if it asked to be
+        // remembered. There is no global local password any more: each library
+        // owns its own, and the encrypt workbench never stores one at all.
         scope.launch {
             runCatching {
-                if (settings.localRememberPassword.first()) {
-                    settings.localSealedPassword.first()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { keyStore.open(it) }
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { localVault.unlock(it) }
+                val activeLocal = settings.localActiveId.first()
+                if (activeLocal != null) {
+                    localLibraryRepository.activateStored(activeLocal)
                 }
             }
             localVault.markRestoreFinished()

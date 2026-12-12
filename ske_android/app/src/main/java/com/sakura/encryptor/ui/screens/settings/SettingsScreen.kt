@@ -84,7 +84,6 @@ import com.sakura.encryptor.core.security.AppLockFactor
 import com.sakura.encryptor.core.security.AppLockMatch
 import com.sakura.encryptor.core.security.BiometricUnlock
 import com.sakura.encryptor.core.security.AppLockManager
-import com.sakura.encryptor.core.security.KeyStoreManager
 import com.sakura.encryptor.core.security.Totp
 import com.sakura.encryptor.core.session.VaultSession
 import com.sakura.encryptor.data.db.SakuraDatabase
@@ -126,7 +125,6 @@ class SettingsViewModel(
     private val cloudVault: VaultSession,
     private val remoteRepository: RemoteRepository,
     private val database: SakuraDatabase,
-    private val keyStore: KeyStoreManager,
     private val appLockManager: AppLockManager,
     private val embeddedServer: EmbeddedServer,
     profileRepository: ProfileRepository,
@@ -169,9 +167,6 @@ class SettingsViewModel(
 
     private val _cacheUsage = MutableStateFlow(CacheUsage())
     val cacheUsage: StateFlow<CacheUsage> = _cacheUsage.asStateFlow()
-
-    val localRememberPassword: StateFlow<Boolean> = settings.localRememberPassword
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     val localUnlocked: StateFlow<Boolean> = localVault.isUnlockedFlow
 
@@ -308,18 +303,6 @@ class SettingsViewModel(
         _cacheUsage.value = readUsage()
     }
 
-    fun setLocalRememberPassword(enabled: Boolean) = viewModelScope.launch {
-        settings.setLocalRememberPassword(enabled)
-        if (enabled) {
-            val current = localVault.password
-            settings.setLocalSealedPassword(
-                if (current.isNullOrEmpty()) null else keyStore.seal(current)
-            )
-        } else {
-            settings.setLocalSealedPassword(null)
-        }
-    }
-
     fun lockLocal() = localVault.lock()
 
     // ---- built-in server -----------------------------------------------------
@@ -381,7 +364,6 @@ fun SettingsScreen(
             cloudVault = container.vault,
             remoteRepository = container.remoteRepository,
             database = container.database,
-            keyStore = container.keyStore,
             appLockManager = container.appLockManager,
             embeddedServer = container.embeddedServer,
             profileRepository = container.profileRepository,
@@ -392,7 +374,6 @@ fun SettingsScreen(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val language by viewModel.language.collectAsStateWithLifecycle()
     val cacheBlocks by viewModel.cacheBlocks.collectAsStateWithLifecycle()
-    val localRememberPassword by viewModel.localRememberPassword.collectAsStateWithLifecycle()
     val localUnlocked by viewModel.localUnlocked.collectAsStateWithLifecycle()
     val cloudUnlocked by viewModel.cloudUnlocked.collectAsStateWithLifecycle()
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
@@ -583,13 +564,6 @@ fun SettingsScreen(
                         t(R.string.settings_locked_enter_local_page)
                     },
                     onClick = { if (localUnlocked) viewModel.lockLocal() },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SwitchRow(
-                    title = t(R.string.settings_remember_local_password),
-                    subtitle = t(R.string.settings_sealed_android_keystore_unlocks_automatically_next),
-                    checked = localRememberPassword,
-                    onCheckedChange = viewModel::setLocalRememberPassword,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow(

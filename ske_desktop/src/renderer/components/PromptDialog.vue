@@ -59,6 +59,14 @@ const props = defineProps({
   error: { type: String, default: '' },
   /** Masks what is typed: the same dialog also asks for passwords. */
   password: { type: Boolean, default: false },
+  /**
+   * Select only the part before the last dot on open.
+   *
+   * A rename usually keeps the extension, so selecting the whole name makes the
+   * first keystroke delete it. A leading dot is not an extension (".gitignore"
+   * is entirely a name), and neither is a name with no dot at all.
+   */
+  selectStem: { type: Boolean, default: false },
 })
 
 const confirmLabel = computed(() => props.confirmText || t('common.ok'))
@@ -77,10 +85,18 @@ watch(
     checked.value = props.checkedByDefault
     await nextTick()
     field.value?.focus()
-    field.value?.select()
+    selectForEdit()
   },
   { immediate: true },
 )
+
+/** Focus the field with the part worth replacing already selected. */
+function selectForEdit() {
+  const input = field.value
+  if (!input) return
+  const dot = props.selectStem ? input.value.lastIndexOf('.') : -1
+  input.setSelectionRange(0, dot > 0 ? dot : input.value.length)
+}
 
 function cancel() {
   if (props.busy) return

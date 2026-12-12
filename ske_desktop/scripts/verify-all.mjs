@@ -55,11 +55,13 @@ const SUITES = [
   //   encrypt   batch jobs, covers, and the streaming path
   //   transcode the judge, the plan, the transcoder, the queue wiring
   //   transfer  upload, resume, history
+  //   downloads decrypt from the workbench: probing, walking, covers, staging
   //   app       the Electron main process: shell, stage, music, downloads
   { name: 'crypto', script: 'verify-crypto.mjs', runner: 'node' },
   { name: 'encrypt', script: 'verify-encrypt.mjs', runner: 'node' },
   { name: 'transcode', script: 'verify-transcode.mjs', runner: 'node' },
   { name: 'transfer', script: 'verify-transfer.mjs', runner: 'node', flags: ['--experimental-sqlite'] },
+  { name: 'downloads', script: 'verify-downloads.mjs', runner: 'node' },
   { name: 'i18n', script: 'i18n-audit.mjs', runner: 'node' },
   { name: 'app', script: 'verify-app.mjs', runner: 'electron' },
   { name: 'seek-judgement', script: 'verify-seek-judgement.cjs', runner: 'electron' },

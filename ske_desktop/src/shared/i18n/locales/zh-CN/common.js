@@ -15,6 +15,19 @@ export default {
   retry: '重试',
   processing: '处理中…',
 
+  /** Form and queue words the workbench's two halves both use. */
+  choose: '选择',
+  pickFolder: '选择文件夹',
+  clearFinished: '清理已完成',
+  outputDirPlaceholder: '选择一个输出目录',
+  dropUnreadable: '无法读取拖入的文件路径',
+
+  /** Queue row states the encrypt and decrypt panels both show. */
+  statusQueued: '排队中',
+  statusDone: '完成',
+  statusCancelled: '已取消',
+  statusFailed: '失败',
+
   /** First segment of a breadcrumb trail, and the library's own root folder. */
   root: '根目录',
 

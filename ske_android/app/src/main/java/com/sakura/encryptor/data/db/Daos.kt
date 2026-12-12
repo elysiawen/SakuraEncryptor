@@ -28,6 +28,31 @@ interface ProfileDao {
 }
 
 @Dao
+interface LocalLibraryDao {
+    @Query("SELECT * FROM local_libraries ORDER BY lastUsedAt DESC, id ASC")
+    fun observeAll(): Flow<List<LocalLibraryEntity>>
+
+    @Query("SELECT * FROM local_libraries ORDER BY lastUsedAt DESC, id ASC")
+    suspend fun all(): List<LocalLibraryEntity>
+
+    @Query("SELECT * FROM local_libraries WHERE id = :id LIMIT 1")
+    suspend fun find(id: Long): LocalLibraryEntity?
+
+    /** Same directory must not be saved twice; used to reject duplicates. */
+    @Query("SELECT * FROM local_libraries WHERE treeUri = :treeUri LIMIT 1")
+    suspend fun findByTree(treeUri: String): LocalLibraryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(library: LocalLibraryEntity): Long
+
+    @Query("UPDATE local_libraries SET lastUsedAt = :timestamp WHERE id = :id")
+    suspend fun touch(id: Long, timestamp: Long)
+
+    @Query("DELETE FROM local_libraries WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<DownloadTaskEntity>>

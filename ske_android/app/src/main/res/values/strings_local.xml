@@ -93,10 +93,34 @@
     <string name="local_files_here_yet_encrypt_new_files">No files here yet. To encrypt new files, go to the Encrypt page.</string>
     <string name="local_folder_chosen">No folder chosen</string>
     <string name="local_folder_empty">The folder is empty</string>
+    <string name="local_no_folder_title">No folder configured</string>
+    <string name="local_configure_folder_hint">Set the folder in Configuration: each local library is one folder plus its own password.</string>
     <string name="local_grant_folder_play_media_ske_needs">Grant a folder to play its media: .ske needs the password, plain files play directly. To encrypt new files, go to the Encrypt page.</string>
     <string name="local_local_files">Local files</string>
     <string name="local_local_password_entered">Local password not entered</string>
     <string name="local_note_decrypted_files_longer_protected">Note: decrypted files are no longer protected.</string>
     <string name="local_processing">Processing</string>
     <string name="local_scanning_folder">Scanning folder…</string>
+
+    <!-- Decrypt workbench: the reverse of the encrypt panel. -->
+    <string name="decrypt_workbench_title">Decrypt files</string>
+    <string name="decrypt_workbench_subtitle">Rebuild the originals from .ske containers, with an optional cover export</string>
+    <string name="decrypt_output_hint">Decrypted files are written here, keeping the folder structure</string>
+    <string name="decrypt_password">Decryption password</string>
+    <string name="decrypt_pick_files">Choose .ske files</string>
+    <string name="decrypt_pick_folder">Choose folder</string>
+    <string name="decrypt_folder_empty">No containers were found in this folder</string>
+    <string name="decrypt_folder_summary">%1$d file(s) · %2$d cover(s) selected</string>
+    <string name="decrypt_choose_covers">Choose covers (%1$d/%2$d)</string>
+    <string name="decrypt_export_cover">Export cover</string>
+    <string name="decrypt_start_count">Decrypt %1$d file(s)</string>
+    <string name="decrypt_complete_file">Decryption complete, %1$s file(s)</string>
+    <string name="decrypt_partial">Decrypted %1$s file(s); %2$s failed and stayed in the queue</string>
+    <string name="decrypt_failed_password">Could not derive the key from this password</string>
+    <string name="decrypt_enter_password">Enter the decryption password first</string>
+    <string name="decrypt_cover_dialog_title">Choose covers to export</string>
+    <string name="decrypt_all">All</string>
+    <string name="decrypt_none">None</string>
+    <string name="decrypt_done">Done</string>
+    <string name="decrypt_only_containers_hint">Only containers (recognised by their header, not the .ske suffix) are decrypted</string>
 </resources>

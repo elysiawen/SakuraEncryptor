@@ -22,10 +22,6 @@ export default {
   uploading: 'Uploading {count} · {percent}%',
   itemCount: '{count} items',
   upload: 'Upload',
-  gridView: 'Grid view',
-  listView: 'List view',
-  grid: 'Grid',
-  list: 'List',
 
   emptyDirDesc: 'Encrypted and plain files both show up here. Encrypted entries are marked, and their names and contents only appear once the right media password is entered.',
   encryptedBadge: 'Encrypted file',
