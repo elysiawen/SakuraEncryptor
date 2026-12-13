@@ -21,8 +21,10 @@ import com.sakura.encryptor.SakuraApp
  * media notification, lock-screen controls and headset buttons, all of which
  * media3 derives from the session.
  *
- * Video deliberately does not get this treatment: pausing it when the user
- * leaves is the correct behaviour, and it keeps this service narrow.
+ * Video reaches this service only when the user asked to listen instead of
+ * watch: the picture is deselected on the session, so the same file behaves
+ * like a track. Watching one still releases its own player when the screen
+ * closes, which keeps this service narrow.
  */
 class MusicPlaybackService : MediaSessionService() {
 

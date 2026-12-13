@@ -19,4 +19,13 @@ object PlaybackExtras {
 
     /** Folder the queue was built from, empty when unknown. */
     const val DIRECTORY = "sakura.directory"
+
+    /**
+     * [MediaKind] name of the queue entry.
+     *
+     * A video can be played as audio through this same session; the mini player
+     * has to reopen the audio screen for it, not the video one — the latter
+     * would start a second stream beside the session's own.
+     */
+    const val MEDIA_KIND = "sakura.kind"
 }

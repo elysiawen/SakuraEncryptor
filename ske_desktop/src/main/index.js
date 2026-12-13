@@ -109,6 +109,11 @@ function davShares() {
     .filter((account) => account.id && account.token)
   if (shares.length) return shares
 
+  // An empty saved list is only "nothing configured yet" on a first run. Once
+  // the list has been written, empty means the user removed every account on
+  // purpose, and minting a default share again would undo that.
+  if (storage.settings.webdav?.seeded) return []
+
   // Nothing usable: migrate the single token a pre-accounts build wrote, or
   // mint one. A keychain that cannot unseal counts as "nothing usable" too —
   // a share with an empty token would be unreachable anyway.
@@ -152,7 +157,7 @@ async function startDav() {
   const running = await startDavServer({ webdav, port: wanted })
   davServer = running
 
-  const patch = { accounts: storedShares() }
+  const patch = { accounts: storedShares(), seeded: true }
   // `0` on the first launch means "whatever was free": record it so the next
   // launch binds the same one. A conflict reports the temporary port but keeps
   // the user's choice, so it is tried again next time.
@@ -199,7 +204,16 @@ function davInfo() {
     }
   }
 
-  if (!davServer) return { available: false, enabled: true, accounts: [] }
+  if (!davServer) {
+    // The listener is down (or failed to bind): keep the shares visible, just
+    // without an address. Reporting an empty list here would make the settings
+    // card look unconfigured and risk overwriting real shares.
+    return {
+      available: false,
+      enabled: true,
+      accounts: webdav.list().map((account) => ({ ...account, url: '' })),
+    }
+  }
   return {
     available: true,
     enabled: true,
@@ -222,9 +236,8 @@ function davInfo() {
  */
 function checkShares(inputs) {
   if (!Array.isArray(inputs)) throw new Error(t('errors.davToken'))
-  // At least one share stays: there is no "mounting off" switch, so an empty
-  // list would come back as a regenerated default on the next launch.
-  if (!inputs.length) throw new Error(t('errors.davLastShare'))
+  // An empty list is allowed: deleting every account is a legitimate way to
+  // stop using the mount without switching the feature off.
   const { profiles } = storage.listProfiles()
   const ids = new Set()
   const tokens = new Set()
@@ -294,6 +307,9 @@ async function updateDav(input = {}) {
   if (input.accounts !== undefined) {
     webdav.configure(checkShares(input.accounts))
     patch.accounts = storedShares()
+    // Empty is a valid choice from here on; the marker keeps the next launch
+    // from seeding a default share over it.
+    patch.seeded = true
     patch.token = sealSecret(webdav.list()[0]?.token || '')
   }
 

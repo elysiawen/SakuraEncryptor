@@ -50,7 +50,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
@@ -58,6 +60,8 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,6 +83,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -93,9 +98,12 @@ import com.sakura.encryptor.core.media.PreviewCache
 import com.sakura.encryptor.core.media.Streamability
 import com.sakura.encryptor.core.player.MediaKind
 import com.sakura.encryptor.core.player.MediaTypes
+import com.sakura.encryptor.core.player.MetadataReader
 import com.sakura.encryptor.ui.appContainer
 import com.sakura.encryptor.ui.components.LoadingState
 import com.sakura.encryptor.ui.components.MediaTile
+import com.sakura.encryptor.ui.components.MetadataDialog
+import com.sakura.encryptor.ui.components.MetadataState
 import com.sakura.encryptor.ui.components.SakuraTopBar
 import com.sakura.encryptor.ui.components.StateMessage
 import com.sakura.encryptor.ui.components.TileBadges
@@ -108,6 +116,8 @@ import com.sakura.encryptor.ui.util.formatBytes
 @Composable
 fun BrowseScreen(
     onOpenPlayer: (uri: String, displayName: String, source: PlaybackSource, dir: String, kind: MediaKind?) -> Unit,
+    /** A video handed to the music session, where only the sound plays. */
+    onOpenAudio: (uri: String, displayName: String, source: PlaybackSource, dir: String, kind: MediaKind?) -> Unit,
     onOpenDrawer: () -> Unit,
     onManageProfiles: () -> Unit,
     onGoLocal: () -> Unit,
@@ -159,6 +169,8 @@ fun BrowseScreen(
     // Deleting cloud files is permanent and there is no undo, so the toolbar icon
     // only stages the selection; the actual delete waits for this dialog.
     var deleteTargets by remember { mutableStateOf<List<DecryptedEntry>>(emptyList()) }
+    // The selected container's self-description, while its dialog is open.
+    var metaState by remember { mutableStateOf<MetadataState?>(null) }
 
     // OpenList accounts protected by two-factor login ask for a one-time code
     // before the session can be established.
@@ -194,6 +206,49 @@ fun BrowseScreen(
             legacyWritePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             viewModel.download(entries)
+        }
+    }
+
+    /**
+     * Show what the selected container says about itself.
+     *
+     * The dialog opens with a spinner: the playback url has to be resolved and
+     * the key derived before the first block can be decrypted, and neither is
+     * cheap enough to do while the menu is still closing.
+     */
+    fun showMetadata(entry: DecryptedEntry) {
+        val password = container.vault.password
+        if (password.isNullOrEmpty()) {
+            metaState = MetadataState(error = t(R.string.meta_no_key))
+            return
+        }
+        metaState = MetadataState(loading = true)
+        // Fixed here: the selection can be cleared, or the folder changed, while
+        // the read is still running.
+        val remotePath = "${state.path.trimEnd('/')}/${entry.raw.name}"
+        scope.launch {
+            metaState = withContext(Dispatchers.IO) {
+                runCatching {
+                    val (url, size) = container.remoteRepository.resolveRemote(remotePath)
+                    // The listing already knows the length; seeding it saves the
+                    // reader a probe round trip.
+                    container.cipherBlockSourceFactory.rememberSize(url, size)
+                    val result = MetadataReader.read(
+                        sourceFactory = container.skeDataSourceFactory.blockSourceFactory(),
+                        uri = Uri.parse(url),
+                        password = password,
+                        displayName = entry.displayName,
+                    )
+                    MetadataState(
+                        stored = result.stored,
+                        currentName = result.currentName,
+                        currentSize = result.currentSize,
+                        currentType = result.currentType,
+                    )
+                }.getOrElse { err ->
+                    MetadataState(error = err.message ?: err.javaClass.simpleName)
+                }
+            }
         }
     }
 
@@ -241,7 +296,11 @@ fun BrowseScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is BrowseViewModel.Event.OpenPlayer ->
-                    onOpenPlayer(event.uri, event.name, event.source, state.path, event.kind)
+                    if (event.audioOnly) {
+                        onOpenAudio(event.uri, event.name, event.source, state.path, event.kind)
+                    } else {
+                        onOpenPlayer(event.uri, event.name, event.source, state.path, event.kind)
+                    }
 
                 is BrowseViewModel.Event.Message ->
                     Toast.makeText(context, event.text, Toast.LENGTH_SHORT).show()
@@ -287,22 +346,66 @@ fun BrowseScreen(
             actions = {
                 if (ready && state.inSelectionMode) {
                     val selectedEntries = state.entries.filter { it.raw.name in state.selected }
+                    val single = selectedEntries.singleOrNull()
 
-                    // Renaming only makes sense for a single entry.
-                    if (selectedEntries.size == 1) {
-                        IconButton(onClick = { renameTarget = selectedEntries.first() }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = t(R.string.browse_rename))
+                    // Ordered by how often it is wanted; the bar keeps what fits
+                    // and the rest stays one tap away in the overflow menu.
+                    val actions = buildList {
+                        if (single != null) {
+                            add(
+                                TopBarAction(
+                                    icon = Icons.Rounded.Edit,
+                                    label = t(R.string.browse_rename),
+                                    onClick = { renameTarget = single },
+                                )
+                            )
+                            // Only a container has a stored block to compare with.
+                            if (single.isSke) {
+                                add(
+                                    TopBarAction(
+                                        icon = Icons.Rounded.Info,
+                                        label = t(R.string.meta_action),
+                                        onClick = { showMetadata(single) },
+                                    )
+                                )
+                            }
+                            // A video can be listened to instead of watched;
+                            // the music session keeps it playing in the background.
+                            if (!single.isDir &&
+                                MediaTypes.kindOf(single.displayName) == MediaKind.VIDEO
+                            ) {
+                                add(
+                                    TopBarAction(
+                                        icon = Icons.Rounded.MusicNote,
+                                        label = t(R.string.browse_play_as_audio),
+                                        onClick = { viewModel.playAsAudio(single) },
+                                    )
+                                )
+                            }
                         }
+                        add(
+                            TopBarAction(
+                                icon = Icons.Rounded.Download,
+                                label = t(R.string.browse_download),
+                                onClick = { startDownload(selectedEntries) },
+                            )
+                        )
+                        add(
+                            TopBarAction(
+                                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                label = t(R.string.browse_move),
+                                onClick = { viewModel.startMove(selectedEntries) },
+                            )
+                        )
+                        add(
+                            TopBarAction(
+                                icon = Icons.Rounded.Delete,
+                                label = t(R.string.browse_delete),
+                                onClick = { deleteTargets = selectedEntries },
+                            )
+                        )
                     }
-                    IconButton(onClick = { startDownload(selectedEntries) }) {
-                        Icon(Icons.Rounded.Download, contentDescription = t(R.string.browse_download))
-                    }
-                    IconButton(onClick = { viewModel.startMove(selectedEntries) }) {
-                        Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = t(R.string.browse_move))
-                    }
-                    IconButton(onClick = { deleteTargets = selectedEntries }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = t(R.string.browse_delete))
-                    }
+                    AdaptiveActionRow(actions)
                 } else if (ready) {
                     if (state.entries.isNotEmpty()) {
                         ViewModeToggle(
@@ -508,6 +611,10 @@ fun BrowseScreen(
                 TextButton(onClick = onGoLocal) { Text(t(R.string.browse_only_want_local_files_go_local)) }
             }
         }
+    }
+
+    metaState?.let { state ->
+        MetadataDialog(state = state, onDismiss = { metaState = null })
     }
 
     renameTarget?.let { entry ->
@@ -1104,4 +1211,60 @@ private fun subtitleFor(entry: DecryptedEntry, kind: MediaKind): String = when {
     entry.isDir -> t(R.string.browse_folder)
     entry.size > 0 -> "${formatBytes(entry.size)} · ${MediaTypes.labelOf(entry.displayName)}"
     else -> MediaTypes.labelOf(entry.displayName)
+}
+
+/** One action of the selection bar, whether it ends up inline or in the menu. */
+private data class TopBarAction(
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Fits as many actions on the bar as the screen allows and folds the rest into
+ * an overflow menu.
+ *
+ * The count follows the screen width rather than a fixed number: a phone in
+ * portrait only has room for a few 48dp targets next to the title, while a
+ * tablet can show them all. Whatever does not fit is still one tap away with its
+ * text label, so nothing depends on recognising an icon.
+ */
+@Composable
+private fun AdaptiveActionRow(actions: List<TopBarAction>) {
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    // Nav button (56dp) + bar paddings (~32dp) + room for the title (~80dp).
+    val slots = ((screenWidth - 168) / 48).coerceIn(2, 6)
+    val inline = if (actions.size <= slots) actions else actions.take(slots - 1)
+    val overflow = if (actions.size <= slots) emptyList() else actions.drop(slots - 1)
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        inline.forEach { action ->
+            IconButton(onClick = action.onClick) {
+                Icon(action.icon, contentDescription = action.label)
+            }
+        }
+        if (overflow.isNotEmpty()) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { expanded = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = t(R.string.components_more),
+                    )
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    overflow.forEach { action ->
+                        DropdownMenuItem(
+                            text = { Text(action.label) },
+                            leadingIcon = { Icon(action.icon, contentDescription = null) },
+                            onClick = {
+                                expanded = false
+                                action.onClick()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

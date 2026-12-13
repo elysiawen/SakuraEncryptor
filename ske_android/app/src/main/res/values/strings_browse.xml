@@ -65,6 +65,7 @@
     <string name="browse_profile_saved_login_password_fill_first">This profile has no saved login password; fill it in first.</string>
     <string name="browse_reading_encrypted_folder">Reading the encrypted folder…</string>
     <string name="browse_refresh">Refresh</string>
+    <string name="browse_play_as_audio">Play as audio</string>
     <string name="browse_rename">Rename</string>
     <string name="browse_rename_failed">Rename failed</string>
     <string name="browse_rename_file">Rename file</string>

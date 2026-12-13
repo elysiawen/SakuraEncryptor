@@ -120,6 +120,10 @@ export const DEFAULT_SETTINGS = {
    * is kept rather than minted per launch. `token` stays as the legacy field a
    * pre-accounts build wrote; it is read once and then migrated into an
    * account.
+   *
+   * `seeded` marks that the account list has been written at least once, so an
+   * empty list means "the user removed every account" instead of "first run,
+   * mint the default share".
    */
   webdav: {
     /**
@@ -134,6 +138,7 @@ export const DEFAULT_SETTINGS = {
     port: 0,
     token: null,
     accounts: [],
+    seeded: false,
   },
 }
 

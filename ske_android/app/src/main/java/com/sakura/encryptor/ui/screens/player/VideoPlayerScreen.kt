@@ -52,6 +52,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
@@ -112,6 +113,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sakura.encryptor.core.player.MediaKind
 import com.sakura.encryptor.core.player.MediaTypes
+import com.sakura.encryptor.core.player.PlaybackExtras
 import com.sakura.encryptor.core.playlist.PlaylistItem
 import com.sakura.encryptor.core.session.NameKeyCache
 import com.sakura.encryptor.core.subtitle.SubtitleMatcher
@@ -119,6 +121,7 @@ import com.sakura.encryptor.core.subtitle.SubtitleTrack
 import com.sakura.encryptor.data.prefs.SettingsStore
 import com.sakura.encryptor.ui.appContainer
 import com.sakura.encryptor.ui.components.ImmersiveFullscreen
+import com.sakura.encryptor.ui.components.LocalMusicController
 import com.sakura.encryptor.ui.components.PlaybackErrorOverlay
 import com.sakura.encryptor.ui.components.PlaylistSheet
 import com.sakura.encryptor.ui.components.describePlaybackError
@@ -153,6 +156,14 @@ private enum class VideoGesture { NONE, SEEK, BRIGHTNESS, VOLUME }
  *
  * Subtitles are discovered in [directory] using the same naming rules as the
  * web client, decrypted if needed, and attached as side-loaded tracks.
+ *
+ * [onOpenAudio] hands the same file to the music session, where it plays with
+ * the picture switched off and outlives this screen; it carries the file that is
+ * actually on screen and its position, so switching episodes first does not send
+ * the wrong one to the session.
+ *
+ * [startPositionMs] continues from a spot the caller already knows — the audio
+ * screen switching back — and wins over the position remembered in history.
  */
 @Composable
 fun VideoPlayerScreen(
@@ -161,6 +172,8 @@ fun VideoPlayerScreen(
     source: PlaybackSource,
     directory: String,
     onBack: () -> Unit,
+    startPositionMs: Long = 0L,
+    onOpenAudio: (uri: String, displayName: String, positionMs: Long) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -170,6 +183,9 @@ fun VideoPlayerScreen(
     val container = appContainer()
     val playbackViewModel = rememberAppViewModel { PlaybackViewModel(it.database) }
     val subtitleRepository = container.subtitleRepository
+    // The app-wide music session. A file that is already playing there as
+    // audio must be stopped before this screen sounds the same thing.
+    val musicController = LocalMusicController.current
 
     val password = remember(source) {
         when (source) {
@@ -348,7 +364,23 @@ fun VideoPlayerScreen(
     // switching episodes stays inside this screen — no re-navigation, so the
     // player instance (and its buffer) survives.
     var currentUri by remember { mutableStateOf(uri) }
+    // The hand-off position from the audio screen; zero once it has been used.
+    var pendingStartMs by remember { mutableStateOf(startPositionMs) }
     val playerScope = rememberCoroutineScope()
+
+    // Watching the same file that is already being listened to in the music
+    // session would play it twice. The session gives way — this screen now owns
+    // the sound.
+    LaunchedEffect(currentName, currentUri, musicController) {
+        val session = musicController ?: return@LaunchedEffect
+        val extras = session.currentMediaItem?.mediaMetadata?.extras ?: return@LaunchedEffect
+        if (extras.getString(PlaybackExtras.DISPLAY_NAME) == currentName &&
+            extras.getString(PlaybackExtras.SOURCE) == source.name
+        ) {
+            session.stop()
+            session.clearMediaItems()
+        }
+    }
 
     // ---- orientation --------------------------------------------------------
     // The shape of the file decides how it is watched: a film belongs in
@@ -628,7 +660,16 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(currentUri, retryToken) {
-        val resumeAt = playbackViewModel.resumePosition(currentUri)
+        // A switch from the audio screen names its spot; otherwise history does.
+        // Used once: a retry after an error belongs where playback stopped, not
+        // where the switch happened.
+        val handed = pendingStartMs
+        pendingStartMs = 0L
+        val resumeAt = if (handed > 0) {
+            handed
+        } else {
+            playbackViewModel.resumePosition(currentUri)
+        }
 
         val item = MediaItem.Builder()
             .setUri(Uri.parse(currentUri))
@@ -1059,6 +1100,28 @@ fun VideoPlayerScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Info,
                                 contentDescription = t(R.string.meta_action),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+
+                    // Listen instead of watch: hand the file to the music
+                    // session, which plays the sound only and keeps going after
+                    // this screen closes. Needs a folder to build the queue
+                    // from, which is also what the playlist button needs.
+                    if (directory.isNotBlank()) {
+                        IconButton(onClick = {
+                            // Carry the exact spot across: the music session owns
+                            // a different player and would otherwise start over.
+                            // The current episode, not the one this screen was
+                            // opened with — switching inside the player is normal.
+                            val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            exoPlayer.pause()
+                            onOpenAudio(currentUri, currentName, position)
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = t(R.string.player_audio_mode_enter),
                                 tint = Color.White,
                             )
                         }

@@ -93,6 +93,14 @@ export default {
     account: '账号 / 密码',
     readWrite:
       '可以直接在文件管理器里新建文件夹、拖入、重命名和删除：拖进去的内容会先加密再写进库，打开或拖出来的则是解密后的原文。每次保存都会重写整个容器，越大越慢。',
+
+    /** Windows' own WebDAV client caps file size; this row raises that cap. */
+    winLimit: 'Windows 大文件限制',
+    winLimitDesc:
+      '资源管理器通过 WebDAV 打开文件时，Windows 默认只允许 {size} 以内。解除需要管理员授权；但资源管理器仍会先下载整个文件再播放，大视频建议在应用内用 PotPlayer 打开或复制播放链接。',
+    winLimitDone: '已解除（上限约 4GB）；资源管理器仍是先下载再播放，大视频建议用应用内播放。',
+    winLimitRaise: '解除限制',
+    winLimitRaised: '已提高限制，请重新打开资源管理器窗口',
     open: '在文件管理器中打开',
     openManual: '地址已在上方；请在文件管理器里添加这个 WebDAV 位置',
     port: '端口',

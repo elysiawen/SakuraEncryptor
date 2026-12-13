@@ -374,6 +374,29 @@
           </button>
         </div>
 
+        <!-- Windows only: WebClient refuses files over its cap, so a mapped
+             folder cannot hand a large video to any player. -->
+        <div v-if="davLimit.supported" class="switch-row">
+          <div>
+            <div class="label">{{ $t('settings.dav.winLimit') }}</div>
+            <div class="desc">
+              {{
+                davLimitMaxed
+                  ? $t('settings.dav.winLimitDone')
+                  : $t('settings.dav.winLimitDesc', { size: bytesLabel(davLimit.bytes) })
+              }}
+            </div>
+          </div>
+          <button
+            class="ghost sm"
+            type="button"
+            :disabled="davLimitMaxed || davLimit.busy"
+            @click="raiseDavLimit"
+          >
+            {{ davLimit.busy ? $t('common.processing') : $t('settings.dav.winLimitRaise') }}
+          </button>
+        </div>
+
         <p class="hint dav-note">{{ $t('settings.dav.readWrite') }}</p>
       </template>
     </section>
@@ -537,6 +560,17 @@ const portEdited = ref(false)
 
 const davPortDirty = computed(() => davForm.port !== dav.port)
 
+/**
+ * The Windows WebDAV client's file-size cap.
+ *
+ * It is why a mounted folder plays small videos but not large ones: anything
+ * over 50 MB is refused by WebClient before our server sees the request. The
+ * value lives in the registry, so main reads it and raises it (with a UAC
+ * prompt); this only mirrors the answer.
+ */
+const davLimit = reactive({ supported: false, bytes: 0, busy: false })
+const davLimitMaxed = computed(() => davLimit.bytes >= 0xffffffff)
+
 /** `ipcMain.handle` reports failures as `{ ok: false, error }` rather than throwing. */
 function unwrapDav(res) {
   if (res?.ok === false) throw new Error(res.error || t('errors.operationFailed'))
@@ -559,6 +593,13 @@ async function refreshDav() {
     applyDav(unwrapDav(await window.ske.webdav.info()))
   } catch {
     dav.accounts = []
+  }
+  try {
+    const res = unwrapDav(await window.ske.webdav.sizeLimit())
+    davLimit.supported = !!res?.supported
+    davLimit.bytes = res?.limit || 0
+  } catch {
+    davLimit.supported = false
   }
 }
 
@@ -591,6 +632,22 @@ async function saveDavPort() {
     toast(t('settings.dav.saved'), 'ok')
   } catch (err) {
     toast(err?.message || t('errors.operationFailed'), 'error')
+  }
+}
+
+/** Raise the Windows cap. Main shows the UAC prompt; the answer is the new value. */
+async function raiseDavLimit() {
+  if (davLimit.busy || davLimitMaxed.value) return
+  davLimit.busy = true
+  try {
+    const res = unwrapDav(await window.ske.webdav.raiseSizeLimit())
+    davLimit.bytes = res?.limit || davLimit.bytes
+    davLimit.supported = true
+    toast(t('settings.dav.winLimitRaised'), 'ok')
+  } catch (err) {
+    toast(err?.message || t('errors.operationFailed'), 'error')
+  } finally {
+    davLimit.busy = false
   }
 }
 

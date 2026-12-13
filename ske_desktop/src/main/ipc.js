@@ -6,8 +6,10 @@
  * real cause, and the UI needs to show the cause verbatim.
  */
 import { BrowserWindow, app, clipboard, dialog, ipcMain, screen, shell } from 'electron'
+import { execFile } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { listPlayers, playExternal } from './external-player.js'
 import { addTree, scanCovers } from './decrypt-workbench.js'
 import { decryptName, decryptStoredName, deriveNameKey, encryptName } from './ske-names.js'
@@ -85,6 +87,73 @@ function decodeSubtitleBuffer(buf) {
       return buf.toString('utf8')
     }
   }
+}
+
+/**
+ * Windows' own WebDAV client (the WebClient service) refuses to open files
+ * larger than `FileSizeLimitInBytes` — 50 MB unless changed. Explorer and any
+ * player reading the mapped UNC path go through it, which is why a small video
+ * plays and a large one does not. `0xFFFFFFFF` is the largest DWORD it accepts
+ * (about 4 GB).
+ */
+const DAV_SIZE_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters'
+const DAV_SIZE_VALUE = 'FileSizeLimitInBytes'
+const DAV_SIZE_MAX = 0xffffffff
+const DAV_SIZE_DEFAULT = 50_000_000
+
+const run = promisify(execFile)
+
+/** The effective cap: an absent value means Windows applies its default. */
+async function readDavSizeLimit() {
+  try {
+    const { stdout } = await run('reg', ['query', DAV_SIZE_KEY, '/v', DAV_SIZE_VALUE], { windowsHide: true })
+    const match = /FileSizeLimitInBytes\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(stdout)
+    return match ? Number.parseInt(match[1], 16) : DAV_SIZE_DEFAULT
+  } catch {
+    return DAV_SIZE_DEFAULT
+  }
+}
+
+/**
+ * Raise the cap, which lives in HKLM and therefore needs an elevated helper.
+ *
+ * The inner script is base64-encoded so the outer `powershell.exe` receives one
+ * opaque argument; the encode is UTF-16LE, which is what `-EncodedCommand`
+ * expects. A cancelled UAC prompt surfaces as a "canceled" error, which the
+ * caller shows as such rather than as a failure.
+ */
+async function raiseDavSizeLimit() {
+  if ((await readDavSizeLimit()) >= DAV_SIZE_MAX) return DAV_SIZE_MAX
+
+  const inner = [
+    `$ErrorActionPreference='Stop'`,
+    `& reg.exe add '${DAV_SIZE_KEY}' /v ${DAV_SIZE_VALUE} /t REG_DWORD /d ${DAV_SIZE_MAX} /f | Out-Null`,
+    `if ($LASTEXITCODE -ne 0) { exit 1 }`,
+    // The service reads the value at start, so it has to come back up.
+    `Stop-Service WebClient -Force -ErrorAction SilentlyContinue`,
+    `Start-Service WebClient -ErrorAction SilentlyContinue`,
+  ].join('\n')
+  const encoded = Buffer.from(inner, 'utf16le').toString('base64')
+  const outer =
+    `$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru ` +
+    `-ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'; exit $p.ExitCode`
+
+  try {
+    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', outer], {
+      windowsHide: true,
+      timeout: 180000,
+    })
+  } catch (err) {
+    if (/cancel/i.test(`${err?.message} ${err?.stderr || ''}`)) {
+      throw new Error(t('errors.davLimitCancelled'))
+    }
+    throw new Error(t('errors.davLimitFailed'))
+  }
+
+  // Trust the registry, not the exit code: a group policy can silently keep it.
+  const limit = await readDavSizeLimit()
+  if (limit < DAV_SIZE_MAX) throw new Error(t('errors.davLimitFailed'))
+  return limit
 }
 
 /**
@@ -589,6 +658,17 @@ export function registerIpc({
     const unc = `\\\\${url.hostname}@${url.port}\\${account.token}`
     const error = await shell.openPath(unc)
     return { opened: !error, error, unc }
+  })
+
+  /** The Windows WebDAV client's file-size cap; other platforms do not have one. */
+  handle('webdav:sizeLimit', async () => ({
+    supported: process.platform === 'win32',
+    limit: process.platform === 'win32' ? await readDavSizeLimit() : 0,
+  }))
+
+  handle('webdav:raiseSizeLimit', async () => {
+    if (process.platform !== 'win32') throw new Error(t('errors.davLimitWindowsOnly'))
+    return { limit: await raiseDavSizeLimit() }
   })
 
   handle('cloud:list', async (_e, { sessionId, path, refresh } = {}) => {

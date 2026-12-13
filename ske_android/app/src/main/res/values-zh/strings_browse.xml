@@ -65,6 +65,7 @@
     <string name="browse_profile_saved_login_password_fill_first">该配置还没有保存登录密码，请先在配置中填写。</string>
     <string name="browse_reading_encrypted_folder">正在读取加密目录…</string>
     <string name="browse_refresh">刷新</string>
+    <string name="browse_play_as_audio">以音频播放</string>
     <string name="browse_rename">重命名</string>
     <string name="browse_rename_failed">重命名失败</string>
     <string name="browse_rename_file">重命名文件</string>

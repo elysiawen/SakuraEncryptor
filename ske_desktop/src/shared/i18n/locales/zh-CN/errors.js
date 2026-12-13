@@ -112,7 +112,6 @@ export default {
   davPort: '端口需要在 1024-65535 之间',
   davToken: '访问令牌需要 8-64 位，只能包含字母、数字和 . _ ~ -',
   davTokenUsed: '两个账户不能用同一个访问令牌',
-  davLastShare: '至少要保留一个账户',
   davUsername: '账号需要 1-32 位，只能包含字母、数字和 . _ ~ -',
   davUsernameUsed: '两个账户不能用同一个账号',
   davPassword: '自定义密码需要 8-128 位',
@@ -125,6 +124,9 @@ export default {
   davProfileLogin: '无法登录这个云端配置：{message}',
   davProfile: '请选择要挂载的云端配置',
   davShare: '账户标识重复，请重新打开设置页',
+  davLimitWindowsOnly: '只有 Windows 需要这个设置',
+  davLimitCancelled: '已取消管理员授权',
+  davLimitFailed: '无法修改 Windows 设置，请检查管理员权限后重试',
 
   /** Talking to an AList / OpenList server. */
   connectTimeout: '连接服务器超时',

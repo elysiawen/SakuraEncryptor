@@ -70,11 +70,20 @@ object Routes {
      */
     const val PLAYER_ARG_KIND = "kind"
 
+    /**
+     * Where to start, in milliseconds. Switching between the picture and the
+     * audio screen is the same file with the same position, and the position
+     * has to travel with the route: the two players do not share a session.
+     * Zero means "resume from history".
+     */
+    const val PLAYER_ARG_POSITION = "pos"
+
     const val PLAYER = "player?$PLAYER_ARG_URI={$PLAYER_ARG_URI}" +
         "&$PLAYER_ARG_NAME={$PLAYER_ARG_NAME}" +
         "&$PLAYER_ARG_SOURCE={$PLAYER_ARG_SOURCE}" +
         "&$PLAYER_ARG_DIR={$PLAYER_ARG_DIR}" +
-        "&$PLAYER_ARG_KIND={$PLAYER_ARG_KIND}"
+        "&$PLAYER_ARG_KIND={$PLAYER_ARG_KIND}" +
+        "&$PLAYER_ARG_POSITION={$PLAYER_ARG_POSITION}"
 
     fun player(
         uri: String,
@@ -82,12 +91,44 @@ object Routes {
         source: String,
         dir: String = "",
         kind: String = "",
+        positionMs: Long = 0L,
     ): String =
         "player?$PLAYER_ARG_URI=${Uri.encode(uri)}" +
             "&$PLAYER_ARG_NAME=${Uri.encode(displayName)}" +
             "&$PLAYER_ARG_SOURCE=${Uri.encode(source)}" +
             "&$PLAYER_ARG_DIR=${Uri.encode(dir)}" +
-            "&$PLAYER_ARG_KIND=${Uri.encode(kind)}"
+            "&$PLAYER_ARG_KIND=${Uri.encode(kind)}" +
+            "&$PLAYER_ARG_POSITION=$positionMs"
+
+    /**
+     * A video listened to instead of watched.
+     *
+     * A route of its own rather than a flag on [PLAYER]: the two screens replace
+     * each other, and the mini player has to reopen this one for a video that is
+     * playing as audio. Reusing one destination for both made the return trip
+     * land on a stale entry.
+     */
+    const val AUDIO = "audio?$PLAYER_ARG_URI={$PLAYER_ARG_URI}" +
+        "&$PLAYER_ARG_NAME={$PLAYER_ARG_NAME}" +
+        "&$PLAYER_ARG_SOURCE={$PLAYER_ARG_SOURCE}" +
+        "&$PLAYER_ARG_DIR={$PLAYER_ARG_DIR}" +
+        "&$PLAYER_ARG_KIND={$PLAYER_ARG_KIND}" +
+        "&$PLAYER_ARG_POSITION={$PLAYER_ARG_POSITION}"
+
+    fun audio(
+        uri: String,
+        displayName: String,
+        source: String,
+        dir: String = "",
+        kind: String = MediaKind.VIDEO.name,
+        positionMs: Long = 0L,
+    ): String =
+        "audio?$PLAYER_ARG_URI=${Uri.encode(uri)}" +
+            "&$PLAYER_ARG_NAME=${Uri.encode(displayName)}" +
+            "&$PLAYER_ARG_SOURCE=${Uri.encode(source)}" +
+            "&$PLAYER_ARG_DIR=${Uri.encode(dir)}" +
+            "&$PLAYER_ARG_KIND=${Uri.encode(kind)}" +
+            "&$PLAYER_ARG_POSITION=$positionMs"
 
     /**
      * Decode a [PLAYER_ARG_KIND] value into a [MediaKind], or null when absent.

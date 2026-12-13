@@ -19,6 +19,7 @@
     <string name="components_local_password">Local password</string>
     <string name="components_local_ske_files_use_their_own">Local .ske files use their own password, independent of cloud profiles.</string>
     <string name="components_master_password">Master password</string>
+    <string name="components_more">More</string>
     <string name="components_media_format_supported_yet">This media format is not supported yet</string>
     <string name="components_network_connection_failed_check_network_a_list">Network connection failed; check the network and the AList address</string>
     <string name="components_network_timed_out_try_again_later">Network timed out; try again later</string>

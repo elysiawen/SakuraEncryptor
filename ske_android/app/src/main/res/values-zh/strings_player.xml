@@ -8,6 +8,10 @@
     <string name="download_incomplete_download_bytes">下载不完整：%1$s / %2$s 字节</string>
     <string name="download_server_returned_empty_response">服务器返回了空响应</string>
     <string name="player_audio">音频</string>
+    <string name="player_audio_mode_enter">以音频方式播放</string>
+    <string name="player_audio_mode_exit">显示视频画面</string>
+    <string name="player_audio_mode_subtitle">%1$s · 音频模式</string>
+    <string name="player_no_subtitles">未找到字幕</string>
     <string name="player_back10_s">后退 10 秒</string>
     <string name="player_back_current">回到当前</string>
     <string name="player_brightness">亮度 %1$s%%</string>

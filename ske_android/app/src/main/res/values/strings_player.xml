@@ -8,6 +8,10 @@
     <string name="download_incomplete_download_bytes">Incomplete download: %1$s / %2$s bytes</string>
     <string name="download_server_returned_empty_response">The server returned an empty response</string>
     <string name="player_audio">Audio</string>
+    <string name="player_audio_mode_enter">Play as audio</string>
+    <string name="player_audio_mode_exit">Show the picture</string>
+    <string name="player_audio_mode_subtitle">%1$s · Audio mode</string>
+    <string name="player_no_subtitles">No subtitles found</string>
     <string name="player_back10_s">Back 10 s</string>
     <string name="player_back_current">Back to current</string>
     <string name="player_brightness">Brightness %1$s%%</string>

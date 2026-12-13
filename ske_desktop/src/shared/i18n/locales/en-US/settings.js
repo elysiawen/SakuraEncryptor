@@ -93,6 +93,14 @@ export default {
     account: 'User / password',
     readWrite:
       'New folders, drops, renames and deletes work straight from the file manager: whatever you drop in is encrypted before it is stored, and what you open or copy out comes back as plaintext. A save rewrites the whole container, so it costs more the larger the file.',
+
+    /** Windows' own WebDAV client caps file size; this row raises that cap. */
+    winLimit: 'Windows file size limit',
+    winLimitDesc:
+      'Windows only lets Explorer open WebDAV files up to {size}. Raising it needs an administrator prompt; Explorer still downloads the whole file before playing, so for large videos open them in the app with PotPlayer or copy the stream link.',
+    winLimitDone: 'Raised (about 4 GB). Explorer still downloads first; play large videos in the app.',
+    winLimitRaise: 'Raise limit',
+    winLimitRaised: 'Limit raised; reopen your Explorer window',
     open: 'Open in file manager',
     openManual: 'The address is above; add this WebDAV location in your file manager',
     port: 'Port',

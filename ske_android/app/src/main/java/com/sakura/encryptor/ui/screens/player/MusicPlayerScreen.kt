@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -93,6 +94,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import androidx.core.os.bundleOf
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -111,6 +113,7 @@ import com.sakura.encryptor.core.player.MusicPlaybackService
 import com.sakura.encryptor.core.player.queueUriFor
 import com.sakura.encryptor.core.playlist.PlaylistItem
 import com.sakura.encryptor.core.session.NameKeyCache
+import com.sakura.encryptor.core.subtitle.SubtitleCues
 import com.sakura.encryptor.ui.appContainer
 import com.sakura.encryptor.ui.components.LocalMusicController
 import com.sakura.encryptor.ui.components.PlaybackErrorOverlay
@@ -118,10 +121,12 @@ import com.sakura.encryptor.ui.components.PlaylistSheet
 import com.sakura.encryptor.ui.components.describePlaybackError
 import com.sakura.encryptor.ui.navigation.PlaybackSource
 import com.sakura.encryptor.ui.util.formatDuration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MusicPlayerScreen(
@@ -130,6 +135,18 @@ fun MusicPlayerScreen(
     source: PlaybackSource,
     directory: String,
     onBack: () -> Unit,
+    /**
+     * What the queue holds. A video opens here when it is played as audio: the
+     * picture is deselected, and [onOpenVideo] offers the way back to it.
+     */
+    kind: MediaKind = MediaKind.AUDIO,
+    /** Where the first item starts; a switch from the video screen names its spot. */
+    startPositionMs: Long = 0L,
+    /**
+     * The way back to the picture. Arguments are the track that is on now and
+     * its position: the queue may have moved on since this screen opened.
+     */
+    onOpenVideo: ((uri: String, displayName: String, positionMs: Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val container = appContainer()
@@ -147,6 +164,16 @@ fun MusicPlayerScreen(
     // connection the app already holds, so the mini player and this screen are
     // always talking to the same session.
     val controller = LocalMusicController.current
+
+    // A video played as audio: deselect its picture so the session decodes the
+    // sound only. The parameter lives on the player, so it also holds while
+    // this screen is gone.
+    LaunchedEffect(controller, kind) {
+        val player = controller ?: return@LaunchedEffect
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, kind == MediaKind.VIDEO)
+            .build()
+    }
 
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -185,6 +212,8 @@ fun MusicPlayerScreen(
     // ---- playlist -----------------------------------------------------------
     var playlist by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
     var showPlaylist by remember { mutableStateOf(false) }
+    // The hand-off position from the video screen; zero once it has been used.
+    var pendingStartMs by remember { mutableStateOf(startPositionMs) }
 
     val fromCloud = source == PlaybackSource.CLOUD
 
@@ -326,7 +355,7 @@ fun MusicPlayerScreen(
         val items = container.playlistRepository.load(
             directory = directory,
             fromCloud = source == PlaybackSource.CLOUD,
-            kind = MediaKind.AUDIO,
+            kind = kind,
             nameKey = nameKey,
         )
         playlist = items
@@ -363,7 +392,7 @@ fun MusicPlayerScreen(
                         // cannot be corrected later without restarting the track
                         // — so the entry about to play gets its real name now.
                         .setTitle(
-                            if (index == startIndex) {
+                            if (index == startIndex && kind == MediaKind.AUDIO) {
                                 tagTitleOf(item) ?: item.displayName
                             } else {
                                 item.displayName
@@ -377,6 +406,7 @@ fun MusicPlayerScreen(
                                 PlaybackExtras.DISPLAY_NAME to item.displayName,
                                 PlaybackExtras.SOURCE to source.name,
                                 PlaybackExtras.DIRECTORY to directory,
+                                PlaybackExtras.MEDIA_KIND to kind.name,
                             )
                         )
                         .build()
@@ -384,7 +414,8 @@ fun MusicPlayerScreen(
                 .build()
         }
 
-        player.setMediaItems(mediaItems, startIndex, 0L)
+        player.setMediaItems(mediaItems, startIndex, pendingStartMs.coerceAtLeast(0L))
+        pendingStartMs = 0L
         player.prepare()
         player.play()
 
@@ -393,25 +424,30 @@ fun MusicPlayerScreen(
         // time the user reaches those entries, the notification already shows the
         // right name. Batching keeps a big folder from opening hundreds of reads
         // at once.
-        for (chunk in items.withIndex().chunked(TAG_PREFETCH_BATCH)) {
-            val resolved = coroutineScope {
-                chunk.map { (index, item) -> async { index to tagTitleOf(item) } }.awaitAll()
-            }
+        //
+        // Video entries are already named correctly, and reading their
+        // containers for tags would only add work.
+        if (kind == MediaKind.AUDIO) {
+            for (chunk in items.withIndex().chunked(TAG_PREFETCH_BATCH)) {
+                val resolved = coroutineScope {
+                    chunk.map { (index, item) -> async { index to tagTitleOf(item) } }.awaitAll()
+                }
 
-            for ((index, title) in resolved) {
-                if (title == null || title == items[index].displayName) continue
-                // Never touch the entry that is playing: replacing it restarts it.
-                if (index == player.currentMediaItemIndex) continue
-                runCatching {
-                    val existing = player.getMediaItemAt(index)
-                    player.replaceMediaItem(
-                        index,
-                        existing.buildUpon()
-                            .setMediaMetadata(
-                                existing.mediaMetadata.buildUpon().setTitle(title).build()
-                            )
-                            .build(),
-                    )
+                for ((index, title) in resolved) {
+                    if (title == null || title == items[index].displayName) continue
+                    // Never touch the entry that is playing: replacing it restarts it.
+                    if (index == player.currentMediaItemIndex) continue
+                    runCatching {
+                        val existing = player.getMediaItemAt(index)
+                        player.replaceMediaItem(
+                            index,
+                            existing.buildUpon()
+                                .setMediaMetadata(
+                                    existing.mediaMetadata.buildUpon().setTitle(title).build()
+                                )
+                                .build(),
+                        )
+                    }
                 }
             }
         }
@@ -432,12 +468,58 @@ fun MusicPlayerScreen(
         trace("locator=$locator uri=$currentUri")
     }
 
+    // The panel below the title is shared: lyrics for a song, subtitles for a
+    // video. Its empty state has to say which one was looked for.
+    fun emptyPanelText(): String =
+        if (kind == MediaKind.VIDEO) t(R.string.player_no_subtitles)
+        else t(R.string.player_lyrics_found)
+
+    // A video has no lyrics, but it may ship side-loaded subtitles. Those take
+    // the same panel: every cue becomes a line, which can be scrolled and
+    // tapped to jump — exactly what the lyrics view already does.
+    suspend fun subtitlesForVideo(): List<LyricLine> {
+        if (directory.isBlank() || password.isEmpty()) return emptyList()
+        val nameKey = runCatching { NameKeyCache.get(password) }.getOrNull()
+            ?: return emptyList()
+
+        val tracks = if (fromCloud) {
+            container.subtitleRepository.scanCloud(directory, currentName, nameKey)
+        } else {
+            container.subtitleRepository.scanLocal(Uri.parse(directory), currentName, nameKey)
+        }
+        val track = tracks.firstOrNull() ?: return emptyList()
+
+        // materialize() decrypts and writes the text; reading it back is all
+        // that is left to do.
+        val file = container.subtitleRepository.materialize(track, password)
+            ?: return emptyList()
+        // Read and parse off the main thread: a feature-length subtitle file is
+        // large enough to drop a frame or two.
+        return withContext(Dispatchers.IO) {
+            val text = runCatching { file.readText() }.getOrNull() ?: return@withContext emptyList()
+            SubtitleCues.parse(text, track.extension)
+        }
+    }
+
+    // Loaded per entry, not per url: the subtitles sit beside the file, so the
+    // resolved url is irrelevant and keying on it would scan twice per change.
+    LaunchedEffect(currentLocator) {
+        if (kind != MediaKind.VIDEO) return@LaunchedEffect
+        currentLocator ?: return@LaunchedEffect
+        lyricsLoading = true
+        lyrics = subtitlesForVideo()
+        lyricsLoading = false
+    }
+
     // Lyrics, preferring a `.lrc` sitting next to the track: that is how most
     // libraries ship them, and a file placed on purpose usually beats the
     // embedded copy. Whatever is inside the audio is the fallback.
     LaunchedEffect(currentLocator, currentUri) {
         val locator = currentLocator ?: return@LaunchedEffect
         val url = currentUri ?: return@LaunchedEffect
+
+        // Lyrics are for audio; a video has subtitles instead.
+        if (kind == MediaKind.VIDEO) return@LaunchedEffect
 
         // A track visited in this session already has its lyrics cached.
         container.trackLyrics[locator]?.let { cached ->
@@ -481,6 +563,10 @@ fun MusicPlayerScreen(
     LaunchedEffect(currentLocator, currentUri) {
         val locator = currentLocator ?: return@LaunchedEffect
         val url = currentUri ?: return@LaunchedEffect
+
+        // Video files are identified by their names here; a container read for
+        // tags would add nothing.
+        if (kind != MediaKind.AUDIO) return@LaunchedEffect
 
         // A track visited in this session already has its tags cached.
         container.trackTags[locator]?.let { cached ->
@@ -611,7 +697,11 @@ fun MusicPlayerScreen(
             text = listOfNotNull(tagArtist, tagAlbum)
                 .takeIf { it.isNotEmpty() }
                 ?.joinToString(" · ")
-                ?: t(R.string.player_streaming_decryption, MediaTypes.labelOf(currentName)),
+                ?: if (kind == MediaKind.VIDEO) {
+                    t(R.string.player_audio_mode_subtitle, MediaTypes.labelOf(currentName))
+                } else {
+                    t(R.string.player_streaming_decryption, MediaTypes.labelOf(currentName))
+                },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -736,6 +826,30 @@ fun MusicPlayerScreen(
                 Icon(Icons.Rounded.ArrowBack, contentDescription = t(R.string.components_back))
             }
             Spacer(Modifier.weight(1f))
+            if (onOpenVideo != null) {
+                IconButton(
+                    onClick = {
+                        // Hand the sound back to the picture, at the same spot.
+                        // The session is stopped first: the video player starts
+                        // its own stream, and two of them would sound at once.
+                        val position = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                        // The track that is on now, which may not be the one this
+                        // screen was opened with after skipping forward.
+                        val target = currentUri ?: uri
+                        val trackName = currentName
+                        controller?.run {
+                            stop()
+                            clearMediaItems()
+                        }
+                        onOpenVideo(target, trackName, position)
+                    },
+                ) {
+                    Icon(
+                        Icons.Rounded.Videocam,
+                        contentDescription = t(R.string.player_audio_mode_exit),
+                    )
+                }
+            }
             if (playlist.size > 1) {
                 IconButton(onClick = { showPlaylist = true }) {
                     Icon(Icons.Rounded.PlaylistPlay, contentDescription = t(R.string.components_playlist))
@@ -789,6 +903,7 @@ fun MusicPlayerScreen(
 
         if (isLandscape) {
             // Cover, track info and transport on the left; lyrics fill the rest.
+            // A video borrows the same panel for its subtitles.
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -822,6 +937,7 @@ fun MusicPlayerScreen(
                         .fillMaxHeight()
                         // Keep the card's bottom edge clear of the screen edge.
                         .padding(bottom = 28.dp),
+                    emptyText = emptyPanelText(),
                 )
             }
         } else {
@@ -844,6 +960,7 @@ fun MusicPlayerScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
+            emptyText = emptyPanelText(),
         )
 
         Spacer(Modifier.height(6.dp))
@@ -873,7 +990,9 @@ fun MusicPlayerScreen(
         PlaylistSheet(
             items = playlist,
             currentIndex = playlistIndex,
-            unit = t(R.string.player_tracks),
+            unit = t(
+                if (kind == MediaKind.VIDEO) R.string.player_items else R.string.player_tracks
+            ),
             onSelect = { item ->
                 playItem(item)
                 showPlaylist = false
@@ -920,6 +1039,9 @@ private fun LyricsBox(
     loading: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    // A video reuses this panel for its subtitles, so the empty state has to
+    // name what was actually looked for.
+    emptyText: String = t(R.string.player_lyrics_found),
 ) {
     val listState = rememberLazyListState()
     var viewportPx by remember { mutableIntStateOf(0) }
@@ -990,7 +1112,7 @@ private fun LyricsBox(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    t(R.string.player_lyrics_found),
+                    emptyText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

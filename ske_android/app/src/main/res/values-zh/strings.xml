@@ -18,6 +18,7 @@
     <string name="components_local_password">本地密码</string>
     <string name="components_local_ske_files_use_their_own">本地 .ske 使用独立的本地密码，与云端配置互不影响。</string>
     <string name="components_master_password">加密主密码</string>
+    <string name="components_more">更多</string>
     <string name="components_media_format_supported_yet">暂不支持这种媒体格式</string>
     <string name="components_network_connection_failed_check_network_a_list">网络连接失败，请检查网络与 AList 地址</string>
     <string name="components_network_timed_out_try_again_later">网络连接超时，请稍后重试</string>

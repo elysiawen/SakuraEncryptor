@@ -307,9 +307,12 @@ export async function playExternal(url, exe = '', { strict = false } = {}) {
   }
 
   await new Promise((resolve, reject) => {
-    // Detached: the player outlives a window reload. `windowsHide` only stops a
-    // console flash for CLI players; a GUI player ignores it.
-    const child = spawn(target, [url], { detached: true, stdio: 'ignore', windowsHide: true })
+    // Detached: the player outlives a window reload, and on Windows a detached
+    // process gets no console at all — which is what `windowsHide` was for.
+    // Keep `windowsHide` off: ffplay is a console app that draws its video in an
+    // SDL window, and SDL takes the startup show state from it, so hiding the
+    // console also hides the picture and leaves only the audio.
+    const child = spawn(target, [url], { detached: true, stdio: 'ignore' })
     child.once('error', reject)
     child.once('spawn', () => {
       child.unref()

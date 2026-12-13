@@ -141,6 +141,13 @@ contextBridge.exposeInMainWorld('ske', {
      */
     browse: (target) => invoke('webdav:browse', target),
     open: (accountId) => invoke('webdav:open', accountId),
+    /**
+     * Windows-only: the WebClient file-size cap that stops Explorer (and any
+     * player it hands a UNC path to) from opening large videos, and the admin
+     * prompt that raises it.
+     */
+    sizeLimit: () => invoke('webdav:sizeLimit'),
+    raiseSizeLimit: () => invoke('webdav:raiseSizeLimit'),
   },
 
   cloud: {

@@ -55,17 +55,12 @@
         <button class="ghost sm" type="button" @click="editShare(share)">
           {{ $t('common.edit') }}
         </button>
-        <!-- The last account stays: main refuses an empty list, so the button says
-             so instead of letting the user find out by error toast. -->
-        <button
-          class="ghost sm"
-          type="button"
-          :disabled="accounts.length <= 1"
-          @click="askRemove(share)"
-        >
+        <!-- Removing every account is allowed: stopping the mount by deleting
+             it is a legitimate choice, and main keeps an empty list empty. -->
+        <button class="ghost sm" type="button" @click="askRemove(share)">
           {{ $t('settings.dav.remove') }}
         </button>
-        <button class="primary sm" type="button" :disabled="!share.url" @click="openShare(share)">
+        <button class="primary sm" type="button" :disabled="!share.url || opening" @click="openShare(share)">
           {{ $t('settings.dav.open') }}
         </button>
       </div>
@@ -158,6 +153,8 @@ const editor = reactive({ open: false, share: null, busy: false, error: '' })
 const removeTarget = ref(null)
 const removing = ref(false)
 const removeError = ref('')
+/** One file manager launch at a time: a second click would open a second window. */
+const opening = ref(false)
 
 /** Removing an account is the only account-level request: it holds the dialog. */
 const busy = computed(() => removing.value)
@@ -263,10 +260,18 @@ function shareTarget(share) {
 }
 
 async function openShare(share) {
-  const result = await window.ske.webdav.open(share.id)
-  // Only Windows can be handed a UNC path directly; elsewhere the address above
-  // is what the user connects to.
-  if (!result?.opened) toast(t('settings.dav.openManual'), 'error')
+  if (opening.value) return
+  opening.value = true
+  try {
+    const result = unwrap(await window.ske.webdav.open(share.id))
+    // Only Windows can be handed a UNC path directly; elsewhere the address is
+    // what the user connects to.
+    if (!result?.opened) toast(t('settings.dav.openManual'), 'error')
+  } catch (err) {
+    toast(err?.message || t('errors.operationFailed'), 'error')
+  } finally {
+    opening.value = false
+  }
 }
 </script>
 

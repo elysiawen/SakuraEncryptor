@@ -105,6 +105,8 @@ class BrowseViewModel(
             val source: PlaybackSource,
             /** What the container says it holds, when the name cannot answer. */
             val kind: MediaKind? = null,
+            /** Listen to a video instead of watching it, through the music session. */
+            val audioOnly: Boolean = false,
         ) : Event
         data class Message(val text: String) : Event
 
@@ -375,7 +377,15 @@ class BrowseViewModel(
     fun clearSelection() = _state.update { it.copy(selected = emptySet()) }
 
     /** Resolve a `.ske` entry to a playable URL and emit a navigation event. */
-    fun play(entry: DecryptedEntry) {
+    fun play(entry: DecryptedEntry) = play(entry, audioOnly = false)
+
+    /**
+     * The same file with its picture switched off, handed to the music session:
+     * it keeps playing after the browser closes, with a mini player to come back.
+     */
+    fun playAsAudio(entry: DecryptedEntry) = play(entry, audioOnly = true)
+
+    private fun play(entry: DecryptedEntry, audioOnly: Boolean) {
         if (entry.isDir) {
             openFolder(entry)
             return
@@ -407,7 +417,15 @@ class BrowseViewModel(
                     }
 
                     _state.update { it.copy(isPreparing = false) }
-                    _events.send(Event.OpenPlayer(url, entry.displayName, PlaybackSource.CLOUD, kind))
+                    _events.send(
+                        Event.OpenPlayer(
+                            uri = url,
+                            name = entry.displayName,
+                            source = PlaybackSource.CLOUD,
+                            kind = kind,
+                            audioOnly = audioOnly,
+                        )
+                    )
                 }
                 .onFailure { throwable ->
                     _state.update { it.copy(isPreparing = false) }

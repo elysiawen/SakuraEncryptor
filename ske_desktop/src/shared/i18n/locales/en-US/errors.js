@@ -113,7 +113,6 @@ export default {
   davPort: 'The port must be between 1024 and 65535',
   davToken: 'The token must be 8-64 characters of letters, digits or . _ ~ -',
   davTokenUsed: 'Two shares cannot use the same access token',
-  davLastShare: 'At least one account has to stay',
   davUsername: 'The user name must be 1-32 characters of letters, digits or . _ ~ -',
   davUsernameUsed: 'Two shares cannot use the same user name',
   davPassword: 'A custom password needs 8-128 characters',
@@ -126,6 +125,9 @@ export default {
   davProfileLogin: 'Cannot log in to that cloud profile: {message}',
   davProfile: 'Choose the cloud profile this share should open',
   davShare: 'Duplicate share id; reopen the settings page',
+  davLimitWindowsOnly: 'This setting only applies to Windows',
+  davLimitCancelled: 'The administrator prompt was cancelled',
+  davLimitFailed: 'Could not change the Windows setting; check administrator permissions and try again',
 
   /** Talking to an AList / OpenList server. */
   connectTimeout: 'The server did not respond in time',

@@ -21,12 +21,22 @@ fun PlayerScreen(
     directory: String,
     onBack: () -> Unit,
     kind: MediaKind? = null,
+    startPositionMs: Long = 0L,
+    onOpenAudio: (uri: String, displayName: String, positionMs: Long) -> Unit = { _, _, _ -> },
 ) {
     when (kind ?: MediaTypes.kindOf(displayName)) {
         MediaKind.AUDIO -> MusicPlayerScreen(uri, displayName, source, directory, onBack)
         MediaKind.IMAGE -> ImageViewerScreen(uri, displayName, source, directory, onBack)
         // Video is the only one that also looks for side-loaded subtitles, and
         // the honest default when nothing else matched.
-        else -> VideoPlayerScreen(uri, displayName, source, directory, onBack)
+        else -> VideoPlayerScreen(
+            uri = uri,
+            displayName = displayName,
+            source = source,
+            directory = directory,
+            onBack = onBack,
+            startPositionMs = startPositionMs,
+            onOpenAudio = onOpenAudio,
+        )
     }
 }

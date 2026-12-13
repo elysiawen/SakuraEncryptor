@@ -87,6 +87,7 @@ import com.sakura.encryptor.ui.screens.encrypt.EncryptScreen
 import com.sakura.encryptor.ui.screens.local.LocalScreen
 import com.sakura.encryptor.ui.screens.lock.AppLockScreen
 import com.sakura.encryptor.ui.navigation.embeddedServerDestinations
+import com.sakura.encryptor.ui.screens.player.MusicPlayerScreen
 import com.sakura.encryptor.ui.screens.player.PlayerScreen
 import com.sakura.encryptor.ui.screens.profiles.ProfileEditScreen
 import com.sakura.encryptor.ui.screens.profiles.ProfilesScreen
@@ -204,8 +205,10 @@ fun SakuraRoot(container: AppContainer) {
                     MiniPlayerBar(
                         controller = musicController,
                         // Inside a player the bar would only repeat what is
-                        // already on screen.
-                        enabled = currentRoute?.startsWith(PLAYER_ROUTE_PREFIX) != true,
+                        // already on screen — either the picture or the audio
+                        // screen that is driving the session.
+                        enabled = currentRoute?.startsWith(PLAYER_ROUTE_PREFIX) != true &&
+                            currentRoute?.startsWith(AUDIO_ROUTE_PREFIX) != true,
                         onOpen = { item ->
                             // Step back into the full player for whatever is on.
                             val extras = item.mediaMetadata.extras ?: return@MiniPlayerBar
@@ -215,10 +218,17 @@ fun SakuraRoot(container: AppContainer) {
                                 extras.getString(PlaybackExtras.SOURCE)
                             )
                             val dir = extras.getString(PlaybackExtras.DIRECTORY).orEmpty()
+                            // A video listened to as audio has to come back to
+                            // the audio screen; the video player would start a
+                            // second stream beside the session's own.
+                            val kind = extras.getString(PlaybackExtras.MEDIA_KIND).orEmpty()
                             val uri = item.localConfiguration?.uri?.toString().orEmpty()
-                            navController.navigate(
-                                Routes.player(uri, name, source.name, dir)
-                            ) {
+                            val route = if (kind == MediaKind.VIDEO.name) {
+                                Routes.audio(uri, name, source.name, dir, kind)
+                            } else {
+                                Routes.player(uri, name, source.name, dir, kind)
+                            }
+                            navController.navigate(route) {
                                 launchSingleTop = true
                             }
                         },
@@ -278,9 +288,12 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): In
 }
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.isPlayerTarget(): Boolean =
-    targetState.destination.route?.startsWith(PLAYER_ROUTE_PREFIX) == true
+    targetState.destination.route?.let { route ->
+        route.startsWith(PLAYER_ROUTE_PREFIX) || route.startsWith(AUDIO_ROUTE_PREFIX)
+    } == true
 
 private val PLAYER_ROUTE_PREFIX = Routes.PLAYER.substringBefore('?')
+private val AUDIO_ROUTE_PREFIX = Routes.AUDIO.substringBefore('?')
 
 @Composable
 private fun SakuraNavigation(
@@ -403,6 +416,11 @@ private fun SakuraNavigation(
                     onOpenPlayer = { u, n, s, d, k ->
                         if (k == null) openPlayer(u, n, s, d) else openPlayerAs(u, n, s, d, k.name)
                     },
+                    onOpenAudio = { u, n, s, d, k ->
+                        navController.navigate(
+                            Routes.audio(u, n, s.name, d, (k ?: MediaKind.VIDEO).name)
+                        )
+                    },
                     onOpenDrawer = openDrawer,
                     onManageProfiles = { navController.navigate(Routes.profiles()) },
                     onGoLocal = {
@@ -487,6 +505,10 @@ private fun SakuraNavigation(
                         type = NavType.StringType
                         defaultValue = ""
                     },
+                    navArgument(Routes.PLAYER_ARG_POSITION) {
+                        type = NavType.StringType
+                        defaultValue = "0"
+                    },
                 ),
             ) { entry ->
                 val uri = entry.arguments?.getString(Routes.PLAYER_ARG_URI).orEmpty()
@@ -496,6 +518,8 @@ private fun SakuraNavigation(
                 // Empty means "the caller did not know", and the player falls
                 // back to the file name.
                 val kind = Routes.parseKind(entry.arguments?.getString(Routes.PLAYER_ARG_KIND))
+                val startAt = entry.arguments?.getString(Routes.PLAYER_ARG_POSITION)
+                    ?.toLongOrNull() ?: 0L
 
                 PlayerScreen(
                     uri = uri,
@@ -504,6 +528,75 @@ private fun SakuraNavigation(
                     directory = dir,
                     onBack = { navController.popBackStack() },
                     kind = kind,
+                    startPositionMs = startAt,
+                    // The two screens replace each other rather than stacking:
+                    // one stream at a time, and Back always returns to the folder.
+                    onOpenAudio = { atUri, atName, positionMs ->
+                        navController.navigate(
+                            Routes.audio(
+                                uri = atUri,
+                                displayName = atName,
+                                source = source.name,
+                                dir = dir,
+                                kind = (kind ?: MediaKind.VIDEO).name,
+                                positionMs = positionMs,
+                            )
+                        ) {
+                            popUpTo(entry.destination.id) { inclusive = true }
+                        }
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.AUDIO,
+                arguments = listOf(
+                    navArgument(Routes.PLAYER_ARG_URI) { type = NavType.StringType },
+                    navArgument(Routes.PLAYER_ARG_NAME) { type = NavType.StringType },
+                    navArgument(Routes.PLAYER_ARG_SOURCE) { type = NavType.StringType },
+                    navArgument(Routes.PLAYER_ARG_DIR) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                    navArgument(Routes.PLAYER_ARG_KIND) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                    navArgument(Routes.PLAYER_ARG_POSITION) {
+                        type = NavType.StringType
+                        defaultValue = "0"
+                    },
+                ),
+            ) { entry ->
+                val uri = entry.arguments?.getString(Routes.PLAYER_ARG_URI).orEmpty()
+                val name = entry.arguments?.getString(Routes.PLAYER_ARG_NAME).orEmpty()
+                val source = PlaybackSource.fromId(entry.arguments?.getString(Routes.PLAYER_ARG_SOURCE))
+                val dir = entry.arguments?.getString(Routes.PLAYER_ARG_DIR).orEmpty()
+                val startAt = entry.arguments?.getString(Routes.PLAYER_ARG_POSITION)
+                    ?.toLongOrNull() ?: 0L
+
+                MusicPlayerScreen(
+                    uri = uri,
+                    displayName = name,
+                    source = source,
+                    directory = dir,
+                    onBack = { navController.popBackStack() },
+                    kind = MediaKind.VIDEO,
+                    startPositionMs = startAt,
+                    onOpenVideo = { atUri, atName, positionMs ->
+                        navController.navigate(
+                            Routes.player(
+                                uri = atUri,
+                                displayName = atName,
+                                source = source.name,
+                                dir = dir,
+                                kind = MediaKind.VIDEO.name,
+                                positionMs = positionMs,
+                            )
+                        ) {
+                            popUpTo(entry.destination.id) { inclusive = true }
+                        }
+                    },
                 )
             }
         }
