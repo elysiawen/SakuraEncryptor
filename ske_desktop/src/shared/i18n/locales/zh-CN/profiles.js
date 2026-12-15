@@ -60,6 +60,7 @@ export default {
 
   savedCreated: '配置已添加',
   savedUpdated: '配置已更新',
+  reloaded: '已按新配置重新连接云端',
   switched: '已切换到「{name}」',
   removed: '配置已删除',
 

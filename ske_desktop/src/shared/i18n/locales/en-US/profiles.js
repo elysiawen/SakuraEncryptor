@@ -60,6 +60,7 @@ export default {
 
   savedCreated: 'Profile added',
   savedUpdated: 'Profile updated',
+  reloaded: 'Reconnected with the new settings',
   switched: 'Switched to “{name}”',
   removed: 'Profile deleted',
 

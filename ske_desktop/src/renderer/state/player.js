@@ -272,7 +272,13 @@ export async function playEntry(item, { playlist = [], index = -1, inline = fals
     player.playlist = playlist
     player.index = index
     if (item.kind === 'audio' && !player.playing) togglePlay()
-    if (!inline) await window.ske.player.openWindow({ item, playlist, index }).catch(() => {})
+    if (!inline) {
+      // `reuse` here too: the remote may be standing on another track, and the
+      // key it was opened with then no longer matches this one.
+      await window.ske.player
+        .openWindow({ item, playlist, index, reuse: item.kind === 'audio' })
+        .catch(() => {})
+    }
     return
   }
 
@@ -285,7 +291,11 @@ export async function playEntry(item, { playlist = [], index = -1, inline = fals
 
     // A window that refuses to open costs the user nothing: the sidebar bar is
     // still there and the track keeps playing.
-    await window.ske.player.openWindow({ item, playlist, index }).catch(() => {})
+    //
+    // `reuse` keeps it to a single remote: the window mirrors the shell
+    // transport, so a second song takes over the one already open instead of
+    // stacking another player that would only show the same track.
+    await window.ske.player.openWindow({ item, playlist, index, reuse: true }).catch(() => {})
     return
   }
 

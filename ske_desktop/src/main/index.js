@@ -837,12 +837,27 @@ function openStage(payload, ownerId = 0) {
     return true
   }
 
-  if (payload?.reuse) {
-    const audio = stageWindowList().find((win) => stageRoles.get(win.webContents.id) === 'audio')
+  // Audio is one transport with one remote, no matter who asked: a second
+  // music window is never useful, so an existing one is taken over even when
+  // the opener did not pass `reuse`. (`reuse` stays for callers that want the
+  // same treatment without being audio.)
+  if (payload?.reuse || payload?.item?.kind === 'audio') {
+    const audios = stageWindowList().filter(
+      (win) => stageRoles.get(win.webContents.id) === 'audio',
+    )
+    const audio = audios.shift()
     if (audio) {
+      // A duplicate left behind by an older build (or by two picks racing) has
+      // nothing of its own to show, so it is closed instead of lingering as a
+      // second window on the same song.
+      for (const extra of audios) extra.close()
       if (audio.isMinimized()) audio.restore()
       audio.show()
       audio.focus()
+      // The remote mirrors whatever the shell is playing, so it now stands for
+      // this file: keeping the old key would make a second click on this song
+      // miss the window and build another copy of it.
+      if (key) stageFiles.set(audio.webContents.id, key)
       return true
     }
   }

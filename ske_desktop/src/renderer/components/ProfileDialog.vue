@@ -156,7 +156,10 @@ async function submit() {
       basePath: form.basePath,
       remember: form.remember,
     })
-    emit('saved')
+    // Which secrets the user actually filled in: the caller cannot tell from
+    // the stored profile, and a changed password means the open session is
+    // holding the old one.
+    emit('saved', { secrets: !!(form.password || form.skePassword) })
   } catch (err) {
     error.value = err.message
   } finally {

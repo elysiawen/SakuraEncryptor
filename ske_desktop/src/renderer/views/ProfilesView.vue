@@ -193,6 +193,7 @@ import EmptyState from '../components/EmptyState.vue'
 import LocalProfileDialog from '../components/LocalProfileDialog.vue'
 import ProfileDialog from '../components/ProfileDialog.vue'
 import SegmentSwitch from '../components/SegmentSwitch.vue'
+import { cloud, ensureConnected } from '../state/cloud.js'
 import { local, refreshLocalStatus, removeLocalLibrary, selectLocalLibrary } from '../state/local.js'
 import { activateProfile, attempt, removeProfile, session, toast } from '../state/session.js'
 import { t } from '../i18n.js'
@@ -238,9 +239,34 @@ function openEdit(profile) {
   dialogVisible.value = true
 }
 
-function onSaved() {
+/**
+ * Closing the dialog is the whole job for a new profile; editing the one in use
+ * also has to drop the open cloud session. Server, account, root folder and
+ * passwords are all baked into that session at login, so without a reconnect
+ * the old listing keeps showing until the app restarts.
+ */
+async function onSaved({ secrets = false } = {}) {
   dialogVisible.value = false
-  toast(editing.value ? t('profiles.savedUpdated') : t('profiles.savedCreated'), 'ok')
+  // `editing` still points at the pre-save row: `saveProfile` replaced the
+  // array, so this object keeps the values the session was opened with.
+  const before = editing.value
+  toast(before ? t('profiles.savedUpdated') : t('profiles.savedCreated'), 'ok')
+  if (!before) return
+
+  const after = session.profiles.find((profile) => profile.id === before.id)
+  if (!after || after.id !== session.activeId) return
+
+  const changed =
+    secrets ||
+    after.provider !== before.provider ||
+    after.server !== before.server ||
+    after.username !== before.username ||
+    (after.basePath || '') !== (before.basePath || '')
+  if (!changed || !cloud.connected) return
+
+  const ok = await ensureConnected({ force: true })
+  if (ok) toast(t('profiles.reloaded'), 'ok')
+  else toast(cloud.error || t('errors.connectFailed'), 'error')
 }
 
 function use(profile) {
